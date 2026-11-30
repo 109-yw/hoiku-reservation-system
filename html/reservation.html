@@ -874,9 +874,14 @@ let result = await response.json();
 // キャンセル待ちが必要な場合
 if (result.status === "waitlist_confirmation_required") {
 
+    const confirmationMessage = result.waitlist_reason === "offer_pending"
+        ? "キャンセル待ちオファーの回答待ちです。\n" +
+          "回答が終わるまでは、空きがあっても新しい申し込みはキャンセル待ちとして受け付けます。\n" +
+          "キャンセル待ち予約をする場合は「OK」を押してください。"
+        : "通常の予約枠が満員です。\n" +
+          "キャンセル待ち予約をする場合は「OK」を押してください。";
     const accepted = window.confirm(
-        "通常の予約枠が満員です。\n" +
-        "キャンセル待ち予約をする場合は「OK」を押してください。"
+        confirmationMessage
     );
 
     if (!accepted) {
