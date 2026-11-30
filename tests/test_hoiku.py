@@ -4,9 +4,19 @@ import sqlite3
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from hoiku import create_app
+
+
+class FrozenDateTime(datetime):
+    current_time = datetime(2026, 11, 11, 6, 0, 0)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.current_time
 
 
 class ReservationApiTests(unittest.TestCase):
@@ -364,7 +374,9 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(confirmed_waitlist.status_code, 202)
         self.assertEqual(confirmed_waitlist.json["status"], "waitlisted")
 
+    @patch("hoiku.datetime", FrozenDateTime)
     def test_cancelled_slot_offers_to_highest_points_and_rewards_unoffered(self) -> None:
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 6, 0, 0)
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             source_guardian_id = connection.execute(
                 "SELECT guardian_id FROM children WHERE child_id = 1"
@@ -441,15 +453,28 @@ class ReservationApiTests(unittest.TestCase):
             offer = connection.execute(
                 """
                 SELECT offer_id, reservation_id, status
+                     , respond_by
                 FROM waitlist_offers
                 WHERE reservation_id = ?
                 """,
                 (high_waitlist.json["reservation_id"],),
             ).fetchone()
             self.assertEqual(
-                offer[1:],
+                offer[1:3],
                 (high_waitlist.json["reservation_id"], "pending"),
             )
+            self.assertEqual(offer[3], "2026-11-11 07:00:00")
+            connection.execute(
+                "UPDATE waitlist_offers SET respond_by = '2026-11-30 23:59:00' "
+                "WHERE offer_id = ?",
+                (offer[0],),
+            )
+            connection.execute(
+                "UPDATE reservations SET hold_expires_at = '2026-11-30 23:59:00' "
+                "WHERE reservation_id = ?",
+                (high_waitlist.json["reservation_id"],),
+            )
+            connection.commit()
             self.assertEqual(
                 connection.execute(
                     "SELECT status FROM reservations WHERE reservation_id = ?",
@@ -474,6 +499,14 @@ class ReservationApiTests(unittest.TestCase):
         with self.client.session_transaction() as browser_session:
             browser_session["guardian_id"] = high_guardian_id
         mypage = self.client.get("/mypage")
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT respond_by FROM waitlist_offers WHERE offer_id = ?",
+                    (offer[0],),
+                ).fetchone()[0],
+                "2026-11-11 07:00:00",
+            )
         self.assertIn("キャンセル待ちオファー".encode(), mypage.data)
         self.assertIn(
             f"respondToOffer({offer[0]},".encode(),
@@ -524,7 +557,9 @@ class ReservationApiTests(unittest.TestCase):
         )
         mypage.close()
 
+    @patch("hoiku.datetime", FrozenDateTime)
     def test_declined_and_expired_offers_advance_to_next_waitlisted_child(self) -> None:
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 6, 0, 0)
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             source_guardian_id = connection.execute(
                 "SELECT guardian_id FROM children WHERE child_id = 1"
@@ -586,44 +621,42 @@ class ReservationApiTests(unittest.TestCase):
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             second_offer = connection.execute(
-                "SELECT offer_id FROM waitlist_offers WHERE reservation_id = ?",
+                "SELECT offer_id, respond_by FROM waitlist_offers WHERE reservation_id = ?",
                 (waitlist_responses[1][0].json["reservation_id"],),
-            ).fetchone()[0]
-            connection.execute(
-                "UPDATE waitlist_offers SET respond_by = '2000-01-01 00:00:00' "
-                "WHERE offer_id = ?",
-                (second_offer,),
-            )
-            connection.commit()
+            ).fetchone()
+            self.assertEqual(second_offer[1], "2026-11-11 07:30:00")
 
         with self.client.session_transaction() as browser_session:
             browser_session["guardian_id"] = waitlist_responses[1][1]
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 7, 30, 0)
         expired_response = self.client.post(
-            f"/api/waitlist/offers/{second_offer}/accept"
+            f"/api/waitlist/offers/{second_offer[0]}/accept"
         )
         self.assertEqual(expired_response.status_code, 410)
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             third_offer = connection.execute(
                 """
-                SELECT offer_id, status FROM waitlist_offers
+                SELECT offer_id, status, respond_by FROM waitlist_offers
                 WHERE reservation_id = ?
                 """,
                 (waitlist_responses[2][0].json["reservation_id"],),
             ).fetchone()
             second_status = connection.execute(
                 "SELECT status FROM waitlist_offers WHERE offer_id = ?",
-                (second_offer,),
+                (second_offer[0],),
             ).fetchone()[0]
         self.assertEqual(third_offer[1], "pending")
+        self.assertEqual(third_offer[2], "2026-11-11 08:00:00")
         self.assertEqual(second_status, "expired")
 
         with self.client.session_transaction() as browser_session:
             browser_session["guardian_id"] = waitlist_responses[2][1]
-        accepted = self.client.post(
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 8, 0, 0)
+        expired_third = self.client.post(
             f"/api/waitlist/offers/{third_offer[0]}/accept"
         )
-        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(expired_third.status_code, 410)
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             unoffered_points = connection.execute(
@@ -634,8 +667,77 @@ class ReservationApiTests(unittest.TestCase):
                 "SELECT priority_points FROM guardians WHERE guardian_id = ?",
                 (waitlist_responses[0][1],),
             ).fetchone()[0]
+            fourth_offer_count = connection.execute(
+                "SELECT COUNT(*) FROM waitlist_offers WHERE reservation_id = ?",
+                (waitlist_responses[3][0].json["reservation_id"],),
+            ).fetchone()[0]
+            dispatch_status = connection.execute(
+                "SELECT status FROM waitlist_dispatches WHERE cancelled_reservation_id = ?",
+                (source.json["reservation_id"],),
+            ).fetchone()[0]
         self.assertEqual(unoffered_points, 1)
         self.assertEqual(offered_points, 0)
+        self.assertEqual(fourth_offer_count, 0)
+        self.assertEqual(dispatch_status, "exhausted")
+
+    @patch("hoiku.datetime", FrozenDateTime)
+    def test_cancellation_after_first_offer_deadline_does_not_offer(self) -> None:
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 7, 1, 0)
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            source_guardian_id = connection.execute(
+                "SELECT guardian_id FROM children WHERE child_id = 1"
+            ).fetchone()[0]
+            child_id, waitlist_guardian_id = connection.execute(
+                """
+                SELECT child_id, guardian_id FROM children
+                WHERE guardian_id != ? AND karte_status = 'approved'
+                ORDER BY child_id LIMIT 1
+                """,
+                (source_guardian_id,),
+            ).fetchone()
+            connection.execute(
+                "UPDATE settings SET value = '1' WHERE key = 'max_children'"
+            )
+            connection.commit()
+
+        source = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": 1,
+                "care_date": "2026-11-11",
+                "course": "morning",
+            },
+        )
+        self.assertEqual(source.status_code, 201)
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = waitlist_guardian_id
+        waitlisted = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": child_id,
+                "care_date": "2026-11-11",
+                "course": "morning",
+                "waitlist_confirmed": True,
+            },
+        )
+        self.assertEqual(waitlisted.status_code, 202)
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = source_guardian_id
+        cancelled = self.client.delete(
+            f"/api/holds/{source.json['reservation_id']}"
+        )
+        self.assertEqual(cancelled.status_code, 200)
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            offer_count = connection.execute(
+                "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id IS NOT NULL"
+            ).fetchone()[0]
+            waitlist_status = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (waitlisted.json["reservation_id"],),
+            ).fetchone()[0]
+        self.assertEqual(offer_count, 0)
+        self.assertEqual(waitlist_status, "waitlisted")
 
     def test_waitlist_order_uses_points_before_attempt_time(self) -> None:
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
