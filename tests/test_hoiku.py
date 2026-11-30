@@ -419,6 +419,164 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(confirmed_waitlist.json["status"], "waitlisted")
 
     @patch("hoiku.datetime", FrozenDateTime)
+    def test_pending_offer_routes_new_booking_to_waitlist_even_with_capacity(self) -> None:
+        FrozenDateTime.current_time = datetime(2026, 11, 11, 6, 0, 0)
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            source_guardian_id = connection.execute(
+                "SELECT guardian_id FROM children WHERE child_id = 1"
+            ).fetchone()[0]
+            waitlist_child_id, waitlist_guardian_id = connection.execute(
+                """
+                SELECT child_id, guardian_id FROM children
+                WHERE guardian_id != ? AND karte_status = 'approved'
+                ORDER BY child_id LIMIT 1
+                """,
+                (source_guardian_id,),
+            ).fetchone()
+            incoming_child_id, incoming_guardian_id = connection.execute(
+                """
+                SELECT child_id, guardian_id FROM children
+                WHERE guardian_id NOT IN (?, ?) AND karte_status = 'approved'
+                ORDER BY child_id LIMIT 1
+                """,
+                (source_guardian_id, waitlist_guardian_id),
+            ).fetchone()
+            connection.execute(
+                "UPDATE settings SET value = '1' WHERE key = 'max_children'"
+            )
+            connection.execute(
+                "UPDATE settings SET value = '100' WHERE key = 'staff_count'"
+            )
+            connection.commit()
+
+        source = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": 1,
+                "care_date": "2026-11-11",
+                "course": "morning",
+            },
+        )
+        self.assertEqual(source.status_code, 201)
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = waitlist_guardian_id
+        waitlisted = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": waitlist_child_id,
+                "care_date": "2026-11-11",
+                "course": "morning",
+                "waitlist_confirmed": True,
+            },
+        )
+        self.assertEqual(waitlisted.status_code, 202)
+
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            connection.execute(
+                "UPDATE settings SET value = '2' WHERE key = 'max_children'"
+            )
+            connection.commit()
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = source_guardian_id
+        cancelled = self.client.post(
+            "/cancel",
+            data={"reservation_id": source.json["reservation_id"]},
+        )
+        self.assertEqual(cancelled.status_code, 302)
+
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            offer_status = connection.execute(
+                """
+                SELECT o.status
+                FROM waitlist_offers o
+                WHERE o.reservation_id = ?
+                """,
+                (waitlisted.json["reservation_id"],),
+            ).fetchone()[0]
+            slot_load = connection.execute(
+                """
+                SELECT COUNT(*) FROM reservation_hours
+                WHERE care_date = '2026-11-11' AND hour = 9
+                """
+            ).fetchone()[0]
+        self.assertEqual(offer_status, "pending")
+        self.assertEqual(slot_load, 1)
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = incoming_guardian_id
+        response = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": incoming_child_id,
+                "care_date": "2026-11-11",
+                "course": "morning",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json["status"], "waitlist_confirmation_required"
+        )
+        self.assertEqual(response.json["waitlist_reason"], "offer_pending")
+
+        queued = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": incoming_child_id,
+                "care_date": "2026-11-11",
+                "course": "morning",
+                "waitlist_confirmed": True,
+            },
+        )
+        self.assertEqual(queued.status_code, 202)
+        self.assertEqual(queued.json["status"], "waitlisted")
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            reservation_status = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (queued.json["reservation_id"],),
+            ).fetchone()[0]
+            reservation_hours = connection.execute(
+                "SELECT COUNT(*) FROM reservation_hours WHERE reservation_id = ?",
+                (queued.json["reservation_id"],),
+            ).fetchone()[0]
+            attempts = connection.execute(
+                "SELECT COUNT(*) FROM reservation_attempts WHERE reservation_id = ?",
+                (queued.json["reservation_id"],),
+            ).fetchone()[0]
+            offer_id, dispatch_id = connection.execute(
+                """
+                SELECT offer_id, dispatch_id FROM waitlist_offers
+                WHERE reservation_id = ?
+                """,
+                (waitlisted.json["reservation_id"],),
+            ).fetchone()
+            dispatch_participation = connection.execute(
+                """
+                SELECT COUNT(*) FROM waitlist_dispatch_participants
+                WHERE dispatch_id = ? AND reservation_id = ?
+                """,
+                (dispatch_id, queued.json["reservation_id"]),
+            ).fetchone()[0]
+        self.assertEqual(reservation_status, "waitlisted")
+        self.assertEqual(reservation_hours, 0)
+        self.assertEqual(attempts, 1)
+        self.assertEqual(dispatch_participation, 1)
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["guardian_id"] = waitlist_guardian_id
+        accepted = self.client.post(
+            f"/api/waitlist/offers/{offer_id}/accept"
+        )
+        self.assertEqual(accepted.status_code, 200)
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            incoming_points = connection.execute(
+                "SELECT priority_points FROM guardians WHERE guardian_id = ?",
+                (incoming_guardian_id,),
+            ).fetchone()[0]
+        self.assertEqual(incoming_points, 1)
+
+    @patch("hoiku.datetime", FrozenDateTime)
     def test_cancelled_slot_offers_to_highest_points_and_rewards_unoffered(self) -> None:
         FrozenDateTime.current_time = datetime(2026, 11, 11, 6, 0, 0)
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
