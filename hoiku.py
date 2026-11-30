@@ -450,7 +450,9 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     def html_page(filename: str) -> Response:
         if filename == "login.html":
             return redirect("/login")
-        if filename in {"reservation.html", "waiting.html"} and not isinstance(
+        if filename == "waiting.html":
+            return redirect("/html/reservation.html")
+        if filename == "reservation.html" and not isinstance(
             session.get("guardian_id"), int
         ):
             return redirect("/login")

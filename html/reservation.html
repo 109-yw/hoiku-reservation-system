@@ -245,12 +245,22 @@ input, select {
     <p id="calendarMessage" class="message" aria-live="polite"></p>
     <div class="calendar" id="calendar"></div>
 
+<<<<<<< HEAD
+        <div class="legend">
+            <span class="open">○ 空きあり</span>　
+            <span class="few">△ 残りわずか</span>　
+            <span class="full">× 満員</span>　
+            <span class="closed">休 休み</span>
+        </div>
+        <p>△は日全体の目安です。×の日も選択でき、空きがない場合はキャンセル待ちを申し込むか確認します。</p>
+=======
     <div class="legend">
         <span class="open">○ 空きあり</span>　
         <span class="few">△ 残りわずか</span>　
         <span class="full">× 満員</span>　
         <span class="closed">休 休み</span>
     </div>
+>>>>>>> 6ad7aa9db07fa5cf05f99d4f8589af75c64be939
 
     <p>△は日全体の目安です。時間帯によっては満員の場合があります。</p>
 
@@ -441,6 +451,10 @@ async function renderCalendar() {
         btn.appendChild(number);
         btn.appendChild(mark);
 
+<<<<<<< HEAD
+        if (date < today || !dayInfo || status === "closed"
+                || hasPendingReservations() || reservationsInProgress) {
+=======
         if (
             date < today ||
             !dayInfo ||
@@ -450,6 +464,7 @@ async function renderCalendar() {
             reservationsInProgress
         ) {
 
+>>>>>>> 6ad7aa9db07fa5cf05f99d4f8589af75c64be939
             btn.disabled = true;
 
         } else {
