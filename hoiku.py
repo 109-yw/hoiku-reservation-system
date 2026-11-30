@@ -977,8 +977,11 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         child_id = _integer(payload.get("child_id"))
         course = payload.get("course")
         care_date = payload.get("care_date")
+        waitlist_confirmed = payload.get("waitlist_confirmed", False)
         if child_id is None:
             return error_response("child_id は整数で指定してください。", 400)
+        if not isinstance(waitlist_confirmed, bool):
+            return error_response("waitlist_confirmed は真偽値で指定してください。", 400)
         if not isinstance(course, str) or course not in COURSES:
             return error_response(
                 "course は morning、afternoon、full_day のいずれかを指定してください。",
@@ -1092,6 +1095,28 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             hours = end_hour - start_hour
             fee_yen = age_class["hourly_fee_yen"] * hours
 
+            capacity_check = connection.execute(
+                """
+                SELECT ? AS care_date, ? AS start_hour, ? AS end_hour,
+                       ? AS staff_cost
+                """,
+                (care_date, start_hour, end_hour, age_class["staff_cost"]),
+            ).fetchone()
+            if not waitlist_confirmed and not _reservation_fits(
+                connection, capacity_check
+            ):
+                connection.commit()
+                return (
+                    jsonify(
+                        status="waitlist_confirmation_required",
+                        course=course,
+                        start_hour=start_hour,
+                        end_hour=end_hour,
+                        fee_yen=fee_yen,
+                    ),
+                    200,
+                )
+
             # Python側の書き込みロックを解除してから、Cに新規予約を任せる。
             connection.rollback()
 
@@ -1155,6 +1180,30 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             raise
 
         if waitlisted:
+            if not waitlist_confirmed:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    notification_id = _cancel_reservation_and_dispatch(
+                        connection, reservation_id
+                    )
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+                if notification_id is not None:
+                    _send_waitlist_offer_email(
+                        app, app.config["DATABASE"], notification_id
+                    )
+                return (
+                    jsonify(
+                        status="waitlist_confirmation_required",
+                        course=course,
+                        start_hour=start_hour,
+                        end_hour=end_hour,
+                        fee_yen=fee_yen,
+                    ),
+                    200,
+                )
             return (
                 jsonify(
                     reservation_id=reservation_id,
