@@ -446,7 +446,6 @@ async function renderCalendar() {
             date < today ||
             !dayInfo ||
             status === "closed" ||
-            status === "full" ||
             hasPendingReservations() ||
             reservationsInProgress
         ) {

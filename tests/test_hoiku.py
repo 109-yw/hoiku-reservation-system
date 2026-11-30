@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from hoiku import create_app
+from hoiku import _complete_past_reservations, create_app
 
 
 class FrozenDateTime(datetime):
@@ -74,6 +74,41 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'href="reservation.html"', response.data)
         self.assertNotIn(b"waiting.html", response.data)
+        response.close()
+
+    def test_past_confirmed_reservations_become_completed_after_day_ends(self) -> None:
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            age_class_id = connection.execute(
+                "SELECT age_class_id FROM age_classes ORDER BY age_class_id LIMIT 1"
+            ).fetchone()[0]
+            cursor = connection.execute(
+                """
+                INSERT INTO reservations (
+                    child_id, care_date, start_hour, end_hour, age_class_id,
+                    staff_cost, fee_yen, status
+                ) VALUES (1, '2026-11-10', 9, 11, ?, 1, 1000, 'confirmed')
+                """,
+                (age_class_id,),
+            )
+            reservation_id = cursor.lastrowid
+            connection.commit()
+
+            _complete_past_reservations(connection, "2026-11-10")
+            status_on_service_day = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()[0]
+            self.assertEqual(status_on_service_day, "confirmed")
+
+            _complete_past_reservations(connection, "2026-11-11")
+            status_after_service_day = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()[0]
+            self.assertEqual(status_after_service_day, "completed")
+
+        response = self.client.get("/mypage")
+        self.assertNotIn(b"2026-11-10", response.data)
         response.close()
 
     def test_legacy_waitlist_page_redirects_to_reservation_page(self) -> None:

@@ -524,6 +524,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         connection.execute("BEGIN IMMEDIATE")
         try:
             notification_ids = _expire_waitlist_offers(connection)
+            _complete_past_reservations(connection)
             connection.commit()
         except Exception:
             connection.rollback()
@@ -1894,6 +1895,27 @@ def _expire_waitlist_offers(connection: sqlite3.Connection) -> list[int]:
     return notifications
 
 
+def _complete_past_reservations(
+    connection: sqlite3.Connection, today: str | None = None
+) -> None:
+    if today is None:
+        today = datetime.now().date().isoformat()
+    connection.execute(
+        """
+        UPDATE reservations
+        SET status = CASE status
+                         WHEN 'confirmed' THEN 'completed'
+                         ELSE 'expired'
+                     END,
+            hold_expires_at = NULL,
+            updated_at = datetime('now', 'localtime')
+        WHERE care_date < ?
+          AND status IN ('confirmed', 'held', 'waitlisted')
+        """,
+        (today,),
+    )
+
+
 def _send_waitlist_offer_email(
     app: Flask, database_path: str, offer_id: int
 ) -> None:
@@ -1970,6 +1992,7 @@ def _waitlist_expiry_worker(app: Flask) -> None:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 notification_ids = _expire_waitlist_offers(connection)
+                _complete_past_reservations(connection)
                 connection.commit()
             except (sqlite3.Error, RuntimeError):
                 connection.rollback()
