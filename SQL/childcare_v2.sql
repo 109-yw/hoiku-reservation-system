@@ -20,7 +20,7 @@ INSERT INTO settings (key, value, description) VALUES
   ('no_show_penalty_points',    '-5',   '無断キャンセル時のポイント増減（仮値・変更予定）'),
   ('late_pickup_point_per_hour','-1',   '延滞1時間ごとのポイント増減'),
   ('late_fee_per_hour_yen',     '500',  '延滞料（1時間あたり・仮値）'),
-  ('offer_response_minutes',    '30',   '繰り上げ通知への回答期限（分・仮値）'),
+  ('offer_response_minutes',    '30',   '次の優先者へ移るまでの回答枠（分）'),
   ('min_hours_per_booking',     '2',    '最小予約時間'),
   ('open_hour',                 '9',    '開所時刻'),
   ('close_hour',                '17',   '閉所時刻'),
