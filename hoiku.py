@@ -62,6 +62,8 @@ COURSES = {
     "afternoon": (13, 17),
     "full_day": (9, 17),
 }
+WAITLIST_OFFER_DEADLINE_HOURS_BEFORE_START = 2
+MAX_WAITLIST_OFFERS_PER_DISPATCH = 3
 
 
 class ApiError(Exception):
@@ -1470,6 +1472,130 @@ def _reservation_fits(connection: sqlite3.Connection, reservation: sqlite3.Row) 
     return True
 
 
+def _offer_response_interval_minutes(connection: sqlite3.Connection) -> int:
+    response_setting = connection.execute(
+        "SELECT value FROM settings WHERE key = 'offer_response_minutes'"
+    ).fetchone()
+    if response_setting is None:
+        raise RuntimeError("offer_response_minutes is missing from settings")
+    try:
+        response_minutes = int(response_setting["value"])
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("offer_response_minutes must be an integer") from error
+    if response_minutes <= 0:
+        raise RuntimeError("offer_response_minutes must be positive")
+    return response_minutes
+
+
+def _waitlist_offer_deadline(
+    care_date: str, start_hour: int, offer_index: int, interval_minutes: int
+) -> datetime:
+    reservation_start = datetime.strptime(
+        f"{care_date} {start_hour:02d}:00:00", "%Y-%m-%d %H:%M:%S"
+    )
+    return (
+        reservation_start
+        - timedelta(hours=WAITLIST_OFFER_DEADLINE_HOURS_BEFORE_START)
+        + timedelta(minutes=interval_minutes * offer_index)
+    )
+
+
+def _refresh_pending_offer_deadlines(
+    connection: sqlite3.Connection,
+) -> list[int]:
+    interval_minutes = _offer_response_interval_minutes(connection)
+    offers = connection.execute(
+        """
+        SELECT o.offer_id, o.dispatch_id, o.reservation_id, o.status,
+               o.respond_by, r.care_date, r.start_hour, c.name AS child_name
+        FROM waitlist_offers o
+        JOIN reservations r ON r.reservation_id = o.reservation_id
+        JOIN children c ON c.child_id = r.child_id
+        ORDER BY o.dispatch_id, o.offered_at, o.offer_id
+        """
+    ).fetchall()
+    offer_indexes: dict[int, int] = {}
+    expired_dispatches: set[int] = set()
+    notifications: list[int] = []
+    now = datetime.now()
+
+    for offer in offers:
+        dispatch_id = offer["dispatch_id"]
+        if dispatch_id is None:
+            offer_index = 0
+        else:
+            offer_index = offer_indexes.get(dispatch_id, 0)
+            offer_indexes[dispatch_id] = offer_index + 1
+        if offer["status"] != "pending":
+            continue
+        if (
+            dispatch_id is not None
+            and offer_index >= MAX_WAITLIST_OFFERS_PER_DISPATCH
+        ):
+            connection.execute(
+                """
+                UPDATE waitlist_offers
+                SET status = 'expired', responded_at = datetime('now', 'localtime')
+                WHERE offer_id = ? AND status = 'pending'
+                """,
+                (offer["offer_id"],),
+            )
+            connection.execute(
+                """
+                UPDATE reservations
+                SET status = 'waitlisted', hold_expires_at = NULL,
+                    updated_at = datetime('now', 'localtime')
+                WHERE reservation_id = ? AND status = 'held'
+                """,
+                (offer["reservation_id"],),
+            )
+            connection.execute(
+                "DELETE FROM reservation_hours WHERE reservation_id = ?",
+                (offer["reservation_id"],),
+            )
+            expired_dispatches.add(dispatch_id)
+            continue
+
+        respond_by = _waitlist_offer_deadline(
+            offer["care_date"],
+            offer["start_hour"],
+            offer_index,
+            interval_minutes,
+        )
+        respond_by_text = respond_by.strftime("%Y-%m-%d %H:%M:%S")
+        if offer["respond_by"] == respond_by_text:
+            continue
+        connection.execute(
+            "UPDATE waitlist_offers SET respond_by = ? WHERE offer_id = ?",
+            (respond_by_text, offer["offer_id"]),
+        )
+        connection.execute(
+            """
+            UPDATE reservations
+            SET hold_expires_at = ?, updated_at = datetime('now', 'localtime')
+            WHERE reservation_id = ? AND status = 'held'
+            """,
+            (respond_by_text, offer["reservation_id"]),
+        )
+        body = (
+            f"{offer['child_name']}さんのキャンセル待ち予約に空き枠のオファーが届きました。"
+            f"{respond_by_text}までにマイページから受諾または辞退してください。"
+        )
+        connection.execute(
+            """
+            UPDATE notifications SET body = ?
+            WHERE related_offer_id = ? AND type = 'waitlist_offer'
+            """,
+            (body, offer["offer_id"]),
+        )
+        if respond_by > now:
+            notifications.append(offer["offer_id"])
+
+    for dispatch_id in expired_dispatches:
+        _finish_waitlist_dispatch(connection, dispatch_id, "exhausted")
+    return notifications
+
+
 def _advance_waitlist_dispatch(
     connection: sqlite3.Connection, dispatch_id: int
 ) -> int | None:
@@ -1521,22 +1647,26 @@ def _advance_waitlist_dispatch(
         (dispatch_id,),
     ).fetchall()
 
-    response_setting = connection.execute(
-        "SELECT value FROM settings WHERE key = 'offer_response_minutes'"
-    ).fetchone()
-    if response_setting is None:
-        raise RuntimeError("offer_response_minutes is missing from settings")
-    try:
-        response_minutes = int(response_setting["value"])
-    except (TypeError, ValueError) as error:
-        raise RuntimeError("offer_response_minutes must be an integer") from error
-    if response_minutes <= 0:
-        raise RuntimeError("offer_response_minutes must be positive")
+    response_minutes = _offer_response_interval_minutes(connection)
+    offer_count = connection.execute(
+        "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id = ?",
+        (dispatch_id,),
+    ).fetchone()[0]
+    if offer_count >= MAX_WAITLIST_OFFERS_PER_DISPATCH:
+        _finish_waitlist_dispatch(connection, dispatch_id, "exhausted")
+        return None
 
     for candidate in candidates:
         if not _reservation_fits(connection, candidate):
             continue
-        respond_by = datetime.now() + timedelta(minutes=response_minutes)
+        respond_by = _waitlist_offer_deadline(
+            candidate["care_date"],
+            candidate["start_hour"],
+            offer_count,
+            response_minutes,
+        )
+        if respond_by <= datetime.now():
+            continue
         respond_by_text = respond_by.strftime("%Y-%m-%d %H:%M:%S")
         connection.execute("SAVEPOINT waitlist_offer_candidate")
         try:
@@ -1720,7 +1850,7 @@ def _cancel_reservation_and_dispatch(
 
 
 def _expire_waitlist_offers(connection: sqlite3.Connection) -> list[int]:
-    notifications: list[int] = []
+    notifications = _refresh_pending_offer_deadlines(connection)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     expired = connection.execute(
         """
