@@ -514,6 +514,10 @@ function selectDate(dateKey, button) {
     selectedDate = dateKey;
 
     document.getElementById("reservationForm").reset();
+    // 別の日付を選択したらボタンを再表示する
+document.querySelector(
+    "#reservationForm button[type='submit']"
+).style.display = "";
 
     document.getElementById("reservationMessage").textContent = "";
 
@@ -1073,6 +1077,12 @@ async function updateReservation(index, action) {
                 ? "confirmed"
                 : "cancelled";
 
+                // 予約確定後に大きな予約確定ボタンを非表示にする
+if (action === "confirm") {
+    document.querySelector(
+        "#reservationForm button[type='submit']"
+    ).style.display = "none";
+}
         renderReservationResults();
 
         document.getElementById(
