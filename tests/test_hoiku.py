@@ -51,6 +51,8 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"/api/availability/month", response.data)
         self.assertIn(b"/api/availability?care_date=", response.data)
+        self.assertNotIn(b"checkbox.required = true", response.data)
+        self.assertIn(b"selectedChildren.length === 0", response.data)
         response.close()
 
     def test_waiting_page_allows_nearly_full_days(self) -> None:
@@ -408,7 +410,7 @@ class ReservationApiTests(unittest.TestCase):
             data={"reservation_id": source.json["reservation_id"]},
         )
         self.assertEqual(cancelled.status_code, 302)
-        self.assertEqual(cancelled.headers["Location"], "/mypage")
+        self.assertEqual(cancelled.headers["Location"], "/html/user_home.html")
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
             offer = connection.execute(

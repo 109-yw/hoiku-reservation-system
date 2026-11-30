@@ -468,7 +468,6 @@ async function loadChildren() {
             checkbox.type = "checkbox";
             checkbox.name = "childId";
             checkbox.value = child.child_id;
-            checkbox.required = true;
             label.append(checkbox, document.createTextNode(` ${child.name}`));
             list.appendChild(label);
         });
