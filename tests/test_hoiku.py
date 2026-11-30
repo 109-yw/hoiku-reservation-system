@@ -62,16 +62,25 @@ class ReservationApiTests(unittest.TestCase):
         self.assertIn(b"/api/availability/month", response.data)
         self.assertIn(b"/api/availability?care_date=", response.data)
         self.assertNotIn(b"checkbox.required = true", response.data)
+        self.assertNotIn(b'status === "closed" || status === "full"', response.data)
         self.assertIn(b"selectedChildren.length === 0", response.data)
         self.assertIn("キャンセル待ち予約をする".encode(), response.data)
         self.assertIn(b"waitlist_confirmed: true", response.data)
         response.close()
 
-    def test_waiting_page_allows_nearly_full_days(self) -> None:
-        response = self.client.get("/html/waiting.html")
+    def test_mypage_uses_one_booking_entry_point(self) -> None:
+        response = self.client.get("/mypage")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b'["full", "few"].includes(status)', response.data)
+        self.assertIn(b'href="reservation.html"', response.data)
+        self.assertNotIn(b"waiting.html", response.data)
+        response.close()
+
+    def test_legacy_waitlist_page_redirects_to_reservation_page(self) -> None:
+        response = self.client.get("/html/waiting.html")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/html/reservation.html")
         response.close()
 
     def test_monthly_availability_contains_operating_days(self) -> None:

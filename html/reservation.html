@@ -206,7 +206,7 @@ input, select {
             <span class="full">× 満員</span>　
             <span class="closed">休 休み</span>
         </div>
-        <p>△は日全体の目安です。時間帯によっては満員の場合があります。</p>
+        <p>△は日全体の目安です。×の日も選択でき、空きがない場合はキャンセル待ちを申し込むか確認します。</p>
 
     
 <div class="form-area" id="formArea">
@@ -334,7 +334,7 @@ async function renderCalendar() {
         btn.appendChild(number);
         btn.appendChild(mark);
 
-        if (date < today || !dayInfo || status === "closed" || status === "full"
+        if (date < today || !dayInfo || status === "closed"
                 || hasPendingReservations() || reservationsInProgress) {
             btn.disabled = true;
         } else {
