@@ -53,6 +53,8 @@ class ReservationApiTests(unittest.TestCase):
         self.assertIn(b"/api/availability?care_date=", response.data)
         self.assertNotIn(b"checkbox.required = true", response.data)
         self.assertIn(b"selectedChildren.length === 0", response.data)
+        self.assertIn("キャンセル待ち予約をする".encode(), response.data)
+        self.assertIn(b"waitlist_confirmed: true", response.data)
         response.close()
 
     def test_waiting_page_allows_nearly_full_days(self) -> None:
@@ -335,11 +337,32 @@ class ReservationApiTests(unittest.TestCase):
                 )
             )
 
-        self.assertEqual([response.status_code for response in results], [201, 202])
+        self.assertEqual([response.status_code for response in results], [201, 200])
         self.assertEqual(
             [response.json["status"] for response in results],
-            ["held", "waitlisted"],
+            ["held", "waitlist_confirmation_required"],
         )
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            unconfirmed = connection.execute(
+                """
+                SELECT COUNT(*) FROM reservations
+                WHERE child_id = ? AND care_date = '2026-11-11'
+                """,
+                (int(child_ids.split(",")[1]),),
+            ).fetchone()[0]
+        self.assertEqual(unconfirmed, 0)
+
+        confirmed_waitlist = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": int(child_ids.split(",")[1]),
+                "care_date": "2026-11-11",
+                "course": "morning",
+                "waitlist_confirmed": True,
+            },
+        )
+        self.assertEqual(confirmed_waitlist.status_code, 202)
+        self.assertEqual(confirmed_waitlist.json["status"], "waitlisted")
 
     def test_cancelled_slot_offers_to_highest_points_and_rewards_unoffered(self) -> None:
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
@@ -385,6 +408,7 @@ class ReservationApiTests(unittest.TestCase):
                 "child_id": high_child_id,
                 "care_date": "2026-11-11",
                 "course": "morning",
+                "waitlist_confirmed": True,
             },
         )
         with self.client.session_transaction() as browser_session:
@@ -395,6 +419,7 @@ class ReservationApiTests(unittest.TestCase):
                 "child_id": unoffered_child_id,
                 "care_date": "2026-11-11",
                 "course": "morning",
+                "waitlist_confirmed": True,
             },
         )
 
@@ -538,6 +563,7 @@ class ReservationApiTests(unittest.TestCase):
                     "child_id": child_id,
                     "care_date": "2026-11-11",
                     "course": "morning",
+                    "waitlist_confirmed": True,
                 },
             )
             self.assertEqual(response.status_code, 202)
@@ -641,6 +667,7 @@ class ReservationApiTests(unittest.TestCase):
                 "child_id": first_child_id,
                 "care_date": "2026-11-11",
                 "course": "morning",
+                "waitlist_confirmed": True,
             },
         )
         with self.client.session_transaction() as browser_session:
@@ -651,6 +678,7 @@ class ReservationApiTests(unittest.TestCase):
                 "child_id": second_child_id,
                 "care_date": "2026-11-11",
                 "course": "morning",
+                "waitlist_confirmed": True,
             },
         )
 

@@ -514,7 +514,8 @@ document.getElementById("reservationForm").onsubmit = async function(e) {
                     body: JSON.stringify({
                         child_id: Number(checkbox.value),
                         care_date: selectedDate,
-                        course: document.getElementById("time").value
+                        course: document.getElementById("time").value,
+                        waitlist_confirmed: false
                     })
                 });
                 const result = await response.json();
@@ -523,6 +524,9 @@ document.getElementById("reservationForm").onsubmit = async function(e) {
                 }
                 reservationResults.push({
                     childName,
+                    childId: Number(checkbox.value),
+                    careDate: selectedDate,
+                    course: document.getElementById("time").value,
                     reservationId: result.reservation_id,
                     status: result.status,
                     feeYen: result.fee_yen,
@@ -539,9 +543,12 @@ document.getElementById("reservationForm").onsubmit = async function(e) {
         renderReservationResults();
         const heldCount = reservationResults.filter(item => item.status === "held").length;
         const waitlistedCount = reservationResults.filter(item => item.status === "waitlisted").length;
+        const confirmationCount = reservationResults.filter(
+            item => item.status === "waitlist_confirmation_required"
+        ).length;
         const errorCount = reservationResults.filter(item => item.status === "error").length;
         message.textContent =
-            `処理結果：仮押さえ ${heldCount}人、キャンセル待ち ${waitlistedCount}人、エラー ${errorCount}人。` +
+            `処理結果：仮押さえ ${heldCount}人、キャンセル待ち ${waitlistedCount}人、キャンセル待ち確認 ${confirmationCount}人、エラー ${errorCount}人。` +
             (heldCount > 0 ? "仮押さえごとに予約を確定してください。" : "");
     } finally {
         reservationsInProgress = false;
@@ -552,7 +559,9 @@ document.getElementById("reservationForm").onsubmit = async function(e) {
 
 function hasPendingReservations() {
     return reservationResults.some(item =>
-        item.status === "held" || item.status === "waitlisted"
+        item.status === "held" ||
+        item.status === "waitlisted" ||
+        item.status === "waitlist_confirmation_required"
     );
 }
 
@@ -567,13 +576,28 @@ function renderReservationResults() {
         details.textContent = `${item.childName}：${
             item.status === "held" ? `仮押さえ中（${item.feeYen.toLocaleString()}円）` :
             item.status === "waitlisted" ? "キャンセル待ち登録済み" :
+            item.status === "waitlist_confirmation_required"
+                ? "現在、選択時間帯の予約枠が満員です。キャンセル待ち予約をしますか？" :
             item.status === "confirmed" ? "予約確定済み" :
+            item.status === "skipped" ? "キャンセル待ちは申請しませんでした" :
             item.status === "cancelled" ? "キャンセル済み" :
             `エラー（${item.error}）`
         }`;
         card.appendChild(details);
 
-        if (item.status === "held") {
+        if (item.status === "waitlist_confirmation_required") {
+            const waitlistButton = document.createElement("button");
+            waitlistButton.type = "button";
+            waitlistButton.textContent = "キャンセル待ち予約をする";
+            waitlistButton.disabled = reservationsInProgress;
+            waitlistButton.onclick = () => confirmWaitlist(index);
+            const skipButton = document.createElement("button");
+            skipButton.type = "button";
+            skipButton.textContent = "今回は申請しない";
+            skipButton.disabled = reservationsInProgress;
+            skipButton.onclick = () => skipWaitlist(index);
+            card.append(waitlistButton, skipButton);
+        } else if (item.status === "held") {
             const confirmButton = document.createElement("button");
             confirmButton.type = "button";
             confirmButton.textContent = "この予約を確定";
@@ -592,6 +616,65 @@ function renderReservationResults() {
         }
         container.appendChild(card);
     });
+}
+
+async function confirmWaitlist(index) {
+    const item = reservationResults[index];
+    if (!item || item.status !== "waitlist_confirmation_required" ||
+            reservationsInProgress) return;
+
+    reservationsInProgress = true;
+    const message = document.getElementById("reservationMessage");
+    message.classList.remove("error");
+    message.textContent =
+        `${item.childName}のキャンセル待ちを登録しています。`;
+    renderReservationResults();
+    try {
+        const response = await fetch("/api/holds", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                child_id: item.childId,
+                care_date: item.careDate,
+                course: item.course,
+                waitlist_confirmed: true
+            })
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || "キャンセル待ちを登録できませんでした。");
+        }
+        item.reservationId = result.reservation_id;
+        item.status = result.status;
+        item.feeYen = result.fee_yen;
+        item.error = null;
+        document.getElementById("reservationMessage").textContent =
+            result.status === "waitlisted"
+                ? `${item.childName}をキャンセル待ちに登録しました。`
+                : `${item.childName}の仮押さえを作成しました。`;
+    } catch (error) {
+        item.error = error.message || "キャンセル待ちを登録できませんでした。";
+        document.getElementById("reservationMessage").textContent = item.error;
+        document.getElementById("reservationMessage").classList.add("error");
+    } finally {
+        reservationsInProgress = false;
+        renderReservationResults();
+        renderCalendar();
+    }
+}
+
+function skipWaitlist(index) {
+    const item = reservationResults[index];
+    if (!item || item.status !== "waitlist_confirmation_required" ||
+            reservationsInProgress) return;
+    item.status = "skipped";
+    item.error = null;
+    renderReservationResults();
+    const message = document.getElementById("reservationMessage");
+    message.classList.remove("error");
+    message.textContent =
+        `${item.childName}のキャンセル待ちは申請しませんでした。`;
+    renderCalendar();
 }
 
 async function updateReservation(index, action) {
