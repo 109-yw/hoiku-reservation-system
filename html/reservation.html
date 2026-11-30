@@ -853,45 +853,65 @@ async function(e) {
 
             try {
 
-                const response = await fetch("/api/holds", {
 
-                    method: "POST",
+const requestBody = {
+    child_id: Number(checkbox.value),
+    care_date: selectedDate,
+    course: document.getElementById("time").value
+};
 
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
+let response = await fetch("/api/holds", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(requestBody)
+});
 
-                    body: JSON.stringify({
+let result = await response.json();
 
-                        child_id: Number(checkbox.value),
+// キャンセル待ちが必要な場合
+if (result.status === "waitlist_confirmation_required") {
 
-                        care_date: selectedDate,
+    const accepted = window.confirm(
+        "通常の予約枠が満員です。\n" +
+        "キャンセル待ち予約をする場合は「OK」を押してください。"
+    );
 
-                        course: document.getElementById("time").value
-                    })
-                });
+    if (!accepted) {
+        reservationResults.push({
+            childName,
+            status: "not_registered",
+            error: null
+        });
+        continue;
+    }
 
-                const result = await response.json();
+    // キャンセル待ちを希望した場合
+    response = await fetch("/api/holds", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+            ...requestBody,
+            waitlist_confirmed: true
+        })
+    });
 
-                if (!response.ok) {
-                    throw new Error(
-                        result.error ||
-                        "予約を作成できませんでした。"
-                    );
-                }
+    result = await response.json();
+}
 
-                reservationResults.push({
+if (!response.ok) {
+    throw new Error(
+        result.error || "予約を作成できませんでした。"
+    );
+}
 
-                    childName,
+reservationResults.push({
+    childName,
+    reservationId: result.reservation_id,
+    status: result.status,
+    feeYen: result.fee_yen,
+    error: null
+});
 
-                    reservationId: result.reservation_id,
-
-                    status: result.status,
-
-                    feeYen: result.fee_yen,
-
-                    error: null
-                });
 
             } catch (error) {
 
@@ -969,12 +989,13 @@ function renderReservationResults() {
             item.status === "waitlisted"
                 ? "キャンセル待ち登録済み" :
             item.status === "confirmed"
-                ? "予約確定済み" :
+                 ? "予約確定済み" :
             item.status === "cancelled"
                 ? "キャンセル済み" :
+            item.status === "not_registered"
+               ? "キャンセル待ち未登録" :
             `エラー（${item.error}）`
         }`;
-
         card.appendChild(details);
 
         if (item.status === "held") {
