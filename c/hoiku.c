@@ -323,8 +323,8 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
     }
 
     /*
-     * childcare_v2.sqlでは定員がsettingsテーブルに保存される。
-     * 開所日CSVは日付と開閉所のみなので、予約枠の上限はここから取得する。
+     * 定員と保育士リソースの上限はSQLのsettingsテーブルから取得する。
+     * SQL側の値をそのまま判定に使い、上限値をCコードには固定しない。
      */
     if (read_setting(db, "staff_count", &configured_staff_count, error,
                      error_size) != SQLITE_OK ||
@@ -332,17 +332,10 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
                      error_size) != SQLITE_OK) {
         goto failed;
     }
-    /*
-     * 施設の設定が5人より大きくても、今回の要件に合わせて
-     * 保育リソースは5人分までに制限する。施設側の値が小さい場合は
-     * その値を使うので、実際の上限は「設定値と5の小さい方」になる。
-     */
+    /* 設定値が負数なら設定ミスとして予約処理を中止する。 */
     if (configured_staff_count < 0 || configured_max_children < 0) {
         set_error(error, error_size, "予約上限の設定値が不正です。");
         goto failed;
-    }
-    if (configured_staff_count > 5.0) {
-        configured_staff_count = 5.0;
     }
 
     /*
