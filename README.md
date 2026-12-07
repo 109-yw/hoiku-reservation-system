@@ -77,7 +77,7 @@ int result = hoiku_reserve(
     db,
     1,                  /* 児童ID */
     "2026-11-11",       /* 予約日 */
-    9, 12,              /* 9時から12時まで */
+    9, 13,              /* 9時から13時まで */
     attempted_at_ms,    /* 申込受付時刻（Unix時刻のミリ秒） */
     &reservation_id,
     error, sizeof(error)
