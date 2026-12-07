@@ -828,10 +828,25 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         ).fetchall()
         if not rows:
             return error_response("指定日の開所情報がありません。", 404)
-        return jsonify(
-            care_date=care_date,
-            slots=[dict(row) for row in rows],
-        )
+        dispatches = get_database().execute(
+            """
+            SELECT start_hour, end_hour FROM waitlist_dispatches
+            WHERE status = 'pending' AND care_date = ?
+            """,
+            (care_date,),
+        ).fetchall()
+        slots = []
+        for row in rows:
+            slot = dict(row)
+            if any(
+                dispatch["start_hour"] < row["hour"] + 4
+                and dispatch["end_hour"] > row["hour"]
+                for dispatch in dispatches
+            ):
+                slot["children_remaining"] = 0
+                slot["load_status"] = "full"
+            slots.append(slot)
+        return jsonify(care_date=care_date, slots=slots)
 
     @app.get("/api/waitlist/order")
     def waitlist_order() -> Response:
@@ -1088,8 +1103,18 @@ def create_app(database_path: str | Path | None = None) -> Flask:
 
         days = []
         for row in rows:
+            dispatch_lock = get_database().execute(
+                """
+                SELECT 1 FROM waitlist_dispatches
+                WHERE status = 'pending' AND care_date = ?
+                LIMIT 1
+                """,
+                (row["care_date"],),
+            ).fetchone()
             if row["is_open"] != 1:
                 status = "closed"
+            elif dispatch_lock is not None:
+                status = "full"
             elif row["max_remaining"] <= 0:
                 status = "full"
             elif row["min_remaining"] <= 3:
@@ -1233,6 +1258,15 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             hours = end_hour - start_hour
             fee_yen = age_class["hourly_fee_yen"] * hours
 
+            active_dispatch = connection.execute(
+                """
+                SELECT 1 FROM waitlist_dispatches
+                WHERE status = 'pending' AND care_date = ?
+                  AND start_hour < ? AND end_hour > ?
+                LIMIT 1
+                """,
+                (care_date, end_hour, start_hour),
+            ).fetchone()
             capacity_check = connection.execute(
                 """
                 SELECT ? AS care_date, ? AS start_hour, ? AS end_hour,
@@ -1240,8 +1274,10 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 """,
                 (care_date, start_hour, end_hour, age_class["staff_cost"]),
             ).fetchone()
-            if not waitlist_confirmed and not _reservation_fits(
-                connection, capacity_check
+            if not waitlist_confirmed and (
+                active_dispatch is not None or not _reservation_fits(
+                    connection, capacity_check
+                )
             ):
                 connection.commit()
                 return (
@@ -1307,6 +1343,27 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return error_response("予約結果をデータベースから取得できません。", 500)
 
             waitlisted = status == "waitlisted"
+            if active_dispatch is not None and waitlist_confirmed and status == "held":
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    connection.execute(
+                        """
+                        UPDATE reservations
+                        SET status = 'waitlisted', hold_expires_at = NULL,
+                            updated_at = datetime('now', 'localtime')
+                        WHERE reservation_id = ?
+                        """,
+                        (reservation_id,),
+                    )
+                    connection.execute(
+                        "DELETE FROM reservation_hours WHERE reservation_id = ?",
+                        (reservation_id,),
+                    )
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+                waitlisted = True
         except ApiError as error:
             connection.rollback()
             return error_response(str(error), error.status)
@@ -1625,50 +1682,44 @@ def _offer_response_interval_minutes(connection: sqlite3.Connection) -> int:
     return response_minutes
 
 
-def _waitlist_offer_deadline(
-    care_date: str, start_hour: int, offer_index: int, interval_minutes: int
-) -> datetime:
-    reservation_start = datetime.strptime(
-        f"{care_date} {start_hour:02d}:00:00", "%Y-%m-%d %H:%M:%S"
-    )
-    return (
-        reservation_start
-        - timedelta(hours=WAITLIST_OFFER_DEADLINE_HOURS_BEFORE_START)
-        + timedelta(minutes=interval_minutes * offer_index)
-    )
+def _waitlist_offer_deadline(care_date: str, offered_at: str) -> datetime:
+    """Offer deadline is measured from the time the offer is issued."""
+    offered = datetime.strptime(offered_at, "%Y-%m-%d %H:%M:%S")
+    booking_day = date.fromisoformat(care_date)
+    response_window = timedelta(minutes=30) if offered.date() == booking_day else timedelta(hours=12)
+    return offered + response_window
 
 
 def _refresh_pending_offer_deadlines(
     connection: sqlite3.Connection,
 ) -> list[int]:
-    interval_minutes = _offer_response_interval_minutes(connection)
     offers = connection.execute(
         """
         SELECT o.offer_id, o.dispatch_id, o.reservation_id, o.status,
-               o.respond_by, r.care_date, r.start_hour, c.name AS child_name
+               o.respond_by, o.offered_at, r.care_date, c.name AS child_name
         FROM waitlist_offers o
         JOIN reservations r ON r.reservation_id = o.reservation_id
         JOIN children c ON c.child_id = r.child_id
         ORDER BY o.dispatch_id, o.offered_at, o.offer_id
         """
     ).fetchall()
-    offer_indexes: dict[int, int] = {}
     expired_dispatches: set[int] = set()
     notifications: list[int] = []
     now = datetime.now()
 
-    for offer in offers:
+    for offer_index, offer in enumerate(offers):
         dispatch_id = offer["dispatch_id"]
-        if dispatch_id is None:
-            offer_index = 0
-        else:
-            offer_index = offer_indexes.get(dispatch_id, 0)
-            offer_indexes[dispatch_id] = offer_index + 1
         if offer["status"] != "pending":
             continue
+        dispatch_offer_count = 0
+        if dispatch_id is not None:
+            dispatch_offer_count = connection.execute(
+                "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id = ?",
+                (dispatch_id,),
+            ).fetchone()[0]
         if (
             dispatch_id is not None
-            and offer_index >= MAX_WAITLIST_OFFERS_PER_DISPATCH
+            and dispatch_offer_count > MAX_WAITLIST_OFFERS_PER_DISPATCH
         ):
             connection.execute(
                 """
@@ -1695,10 +1746,7 @@ def _refresh_pending_offer_deadlines(
             continue
 
         respond_by = _waitlist_offer_deadline(
-            offer["care_date"],
-            offer["start_hour"],
-            offer_index,
-            interval_minutes,
+            offer["care_date"], offer["offered_at"]
         )
         respond_by_text = respond_by.strftime("%Y-%m-%d %H:%M:%S")
         if offer["respond_by"] == respond_by_text:
@@ -1770,7 +1818,7 @@ def _advance_waitlist_dispatch(
                r.staff_cost, r.status
         FROM waitlist_dispatch_participants p
         JOIN reservations r ON r.reservation_id = p.reservation_id
-        JOIN reservation_attempts a ON a.reservation_id = r.reservation_id
+        LEFT JOIN reservation_attempts a ON a.reservation_id = r.reservation_id
         JOIN children c ON c.child_id = r.child_id
         JOIN guardians g ON g.guardian_id = c.guardian_id
         WHERE p.dispatch_id = ? AND p.offered = 0
@@ -1779,13 +1827,13 @@ def _advance_waitlist_dispatch(
               SELECT 1 FROM waitlist_offers o
               WHERE o.reservation_id = r.reservation_id AND o.status = 'pending'
           )
-        ORDER BY g.priority_points DESC, a.attempted_at_ms ASC,
+        ORDER BY g.priority_points DESC,
+                 COALESCE(a.attempted_at_ms, 9223372036854775807) ASC,
                  r.reservation_id ASC
         """,
         (dispatch_id,),
     ).fetchall()
 
-    response_minutes = _offer_response_interval_minutes(connection)
     offer_count = connection.execute(
         "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id = ?",
         (dispatch_id,),
@@ -1797,18 +1845,16 @@ def _advance_waitlist_dispatch(
     for candidate in candidates:
         if not _reservation_fits(connection, candidate):
             continue
+        offered_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         respond_by = _waitlist_offer_deadline(
-            candidate["care_date"],
-            candidate["start_hour"],
-            offer_count,
-            response_minutes,
+            candidate["care_date"], offered_at
         )
         if respond_by <= datetime.now():
             continue
         respond_by_text = respond_by.strftime("%Y-%m-%d %H:%M:%S")
         connection.execute("SAVEPOINT waitlist_offer_candidate")
         try:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE reservations
                 SET status = 'held', hold_expires_at = ?,
@@ -1817,6 +1863,10 @@ def _advance_waitlist_dispatch(
                 """,
                 (respond_by_text, candidate["reservation_id"]),
             )
+            if updated.rowcount != 1:
+                connection.execute("ROLLBACK TO waitlist_offer_candidate")
+                connection.execute("RELEASE waitlist_offer_candidate")
+                continue
             connection.executemany(
                 """
                 INSERT INTO reservation_hours (reservation_id, care_date, hour)
@@ -1839,9 +1889,9 @@ def _advance_waitlist_dispatch(
             """
             INSERT INTO waitlist_offers (
                 reservation_id, offered_at, respond_by, status, dispatch_id
-            ) VALUES (?, datetime('now', 'localtime'), ?, 'pending', ?)
+            ) VALUES (?, ?, ?, 'pending', ?)
             """,
-            (candidate["reservation_id"], respond_by_text, dispatch_id),
+            (candidate["reservation_id"], offered_at, respond_by_text, dispatch_id),
         )
         connection.execute(
             """
@@ -1876,6 +1926,10 @@ def _advance_waitlist_dispatch(
         )
         return offer_id
 
+    logging.getLogger(__name__).warning(
+        "キャンセル待ちオファーを発行できませんでした。dispatch_id=%s。候補者がいないか、予約枠の条件を満たす候補者がいません。",
+        dispatch_id,
+    )
     _finish_waitlist_dispatch(connection, dispatch_id, "exhausted")
     return None
 
