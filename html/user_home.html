@@ -47,6 +47,60 @@ header {
     margin-top: 15px;
 }
 
+/* キャンセル待ちオファー */
+.offer {
+    background: #f0f6fa;
+    border-left: 5px solid #78b5d6;
+    padding: 20px;
+    border-radius: 10px;
+    margin-top: 15px;
+}
+
+.offer-title {
+    font-size: 18px;
+    font-weight: bold;
+    color: #559ac2;
+    margin-bottom: 15px;
+}
+
+.offer-info {
+    line-height: 1.9;
+}
+
+.offer-deadline {
+    color: #d47b65;
+    font-weight: bold;
+    margin-top: 15px;
+}
+
+.offer-buttons {
+    display: flex;
+    gap: 12px;
+    margin-top: 20px;
+    flex-wrap: wrap;
+}
+
+.offer-buttons button {
+    flex: 1;
+    min-width: 130px;
+}
+
+.accept {
+    background: #78b5d6;
+}
+
+.accept:hover {
+    background: #559ac2;
+}
+
+.decline {
+    background: #e58b8b;
+}
+
+.decline:hover {
+    background: #cf6666;
+}
+
 .point {
     font-size: 36px;
     font-weight: bold;
@@ -70,7 +124,7 @@ header {
 
 .button:hover {
     background: #559ac2;
-    transform: translateY(-3px);
+    transform: translateY(-2px);
 }
 
 .cancel {
@@ -97,6 +151,19 @@ header {
     background: #559ac2;
 }
 
+@media (max-width: 600px) {
+    .container {
+        margin: 25px auto;
+    }
+
+    .card {
+        padding: 20px;
+    }
+
+    .offer-buttons {
+        flex-direction: column;
+    }
+}
 </style>
 </head>
 
@@ -132,26 +199,98 @@ header {
     <!-- 新規予約 -->
     <div class="card">
         <h2>新規予約</h2>
-        <p>満員の日も選択できます。空きがない場合はキャンセル待ちを申し込むか確認します。</p>
+        <p>
+            満員の日も選択できます。
+            空きがない場合はキャンセル待ちを申し込むか確認します。
+        </p>
 
         <a href="reservation.html" class="button">
             新しく予約する
         </a>
     </div>
 
+    <!-- キャンセル待ちオファー -->
+    <div class="card">
 
-<!-- キャンセル待ち申請 -->
+        <h2>キャンセル待ちオファー</h2>
 
-{% if pending_offers %}
+        {% if pending_offers %}
 
-{% else %}
-<div class="card">
-    <h2>キャンセル待ちオファー</h2>
-    <p>現在、回答が必要なオファーはありません。</p>
-    <p>オファーは、キャンセル待ちを申請した日付と利用時間帯に空きが出た場合に表示されます。</p>
-</div>
-{% endif %}
+            <p>
+                キャンセル待ちをしていた予約枠に空きが出ました。
+                以下の内容を確認して、回答してください。
+            </p>
 
+            {% for offer in pending_offers %}
+
+                <div class="offer">
+
+                    <div class="offer-title">
+                        予約枠のご案内
+                    </div>
+
+                    <div class="offer-info">
+
+                        <p>
+                            <strong>予約日：</strong>
+                            {{ offer.care_date }}
+                        </p>
+
+                        <p>
+                            <strong>利用時間：</strong>
+                            {{ offer.start_hour }}:00
+                            ～ {{ offer.end_hour }}:00
+                        </p>
+
+                        <p>
+                            <strong>お子様：</strong>
+                            {{ offer.child_name }}
+                        </p>
+
+                    </div>
+
+                    <div class="offer-deadline">
+                        回答期限：{{ offer.respond_by }}
+                    </div>
+
+                    <div class="offer-buttons">
+
+                        <button
+                            type="button"
+                            class="button accept"
+                            onclick="respondToOffer({{ offer.offer_id }}, 'accept')">
+
+                            予約を承諾
+
+                        </button>
+
+                        <button
+                            type="button"
+                            class="button decline"
+                            onclick="respondToOffer({{ offer.offer_id }}, 'decline')">
+
+                            辞退する
+
+                        </button>
+
+                    </div>
+
+                </div>
+
+            {% endfor %}
+
+        {% else %}
+
+            <p>現在、回答が必要なオファーはありません。</p>
+
+            <p>
+                オファーは、キャンセル待ちを申請した日付と
+                利用時間帯に空きが出た場合に表示されます。
+            </p>
+
+        {% endif %}
+
+    </div>
 
     <!-- 予約状況 -->
     <div class="card">
@@ -162,9 +301,13 @@ header {
             {% for reservation in reservations %}
 
                 <div class="reservation">
+
                     <p>予約日：{{ reservation.date }}</p>
+
                     <p>利用時間：{{ reservation.time }}</p>
+
                     <p>お子様：{{ reservation.child_name }}</p>
+
                     <p>予約状況：{{ reservation.status }}</p>
 
                     {% if reservation.status in ["仮押さえ中", "予約済み", "キャンセル待ち"] %}
@@ -181,9 +324,11 @@ header {
                                     class="button cancel">
                                 この予約をキャンセル
                             </button>
+
                         </form>
 
                     {% endif %}
+
                 </div>
 
             {% endfor %}
@@ -218,28 +363,64 @@ header {
 </div>
 
 <script>
+
 function confirmCancel() {
     return confirm("この予約をキャンセルしますか？");
 }
 
-async function respondToOffer(offerId, response) {
-    const action = response === "accept" ? "受諾" : "辞退";
-    if (!confirm(`キャンセル待ちオファーを${action}しますか？`)) return;
 
-    const result = await fetch(
-        `/api/waitlist/offers/${offerId}/${response}`,
-        {method: "POST"}
-    );
-    const body = await result.json();
-    if (!result.ok) {
-        alert(body.error || "オファーを処理できませんでした。");
+// キャンセル待ちオファーへの回答
+async function respondToOffer(offerId, response) {
+
+    const action = response === "accept" ? "承諾" : "辞退";
+
+    if (!confirm(`キャンセル待ちオファーを${action}しますか？`)) {
         return;
     }
-    alert(response === "accept"
-        ? "予約が成立しました。優先ポイントは0にリセットされました。"
-        : "オファーを辞退しました。次の方へ案内します。");
-    window.location.reload();
+
+    try {
+
+        const result = await fetch(
+            `/api/waitlist/offers/${offerId}/${response}`,
+            {
+                method: "POST"
+            }
+        );
+
+        const body = await result.json();
+
+        if (!result.ok) {
+
+            alert(body.error || "オファーを処理できませんでした。");
+
+            window.location.reload();
+
+            return;
+        }
+
+        if (response === "accept") {
+
+            alert(
+                "予約が成立しました。\n優先ポイントは0にリセットされました。"
+            );
+
+        } else {
+
+            alert(
+                "オファーを辞退しました。\n次の方へ案内します。"
+            );
+
+        }
+
+        window.location.reload();
+
+    } catch (error) {
+
+        alert("通信エラーが発生しました。もう一度お試しください。");
+
+    }
 }
+
 </script>
 
 </body>
