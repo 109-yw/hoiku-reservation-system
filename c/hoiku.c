@@ -200,7 +200,7 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
     /* 年齢区分ごとの1時間料金と、確認対象にする時間。 */
     int hourly_fee;
     int hour;
-    int is_open;
+    int is_open = 0;
     /* 1ならキャンセル待ち、0なら通常の仮押さえを作る。 */
     int waitlisted = 0;
     int result;
@@ -213,12 +213,14 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
         *reservation_id = 0;
     }
     /*
-     * SQLスキーマの時間制限（9〜17時）と最短2時間を確認する。
-     * 予約の開始・終了は整数の時刻（例: 9から12）で指定する。
+     * 予約できる時間帯が午前・午後・終日のいずれかであることを確認する。
+     * 各時間帯の境界は1時間単位の枠ではなく、半日枠そのものを表す。
      */
     if (db == NULL || care_date == NULL || reservation_id == NULL ||
-        child_id <= 0 || start_hour < 9 || start_hour > 15 ||
-        end_hour < 11 || end_hour > 17 || end_hour - start_hour < 2) {
+        child_id <= 0 ||
+        !((start_hour == 9 && end_hour == 13) ||
+          (start_hour == 13 && end_hour == 17) ||
+          (start_hour == 9 && end_hour == 17))) {
         set_error(error, error_size, "予約情報が不正です。");
         return HOIKU_ERROR;
     }
@@ -448,10 +450,9 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
     }
 
     /*
-     * 予約時間を1時間ごとに分け、各時間の利用人数と保育コストを調べる。
-     * 例えば9時から12時なら、9時・10時・11時の3枠を確認する。
-     * いずれかの枠で人数または保育士コストが上限を超えるなら、
-     * 全時間帯を確保せず、申込全体をキャンセル待ちにする。
+     * 予約時間に含まれる半日枠ごとに、利用人数と保育コストを調べる。
+     * 午前はhour=9、午後はhour=13で表し、終日は両方を確認する。
+     * どちらかの枠で上限を超える場合、申込全体をキャンセル待ちにする。
      */
     if (prepare_sql(
             db,
@@ -465,8 +466,8 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
             &statement, error, error_size) != SQLITE_OK) {
         goto failed;
     }
-    /* start_hour以上、end_hour未満の各時間を順に確認する。 */
-    for (hour = start_hour; hour < end_hour; ++hour) {
+    /* 午前枠（9）と午後枠（13）のうち、予約に含まれる枠だけを確認する。 */
+    for (hour = start_hour; hour < end_hour; hour = (hour == 9 ? 13 : 17)) {
         /* 同じSQLを次の時間にも使うため、前回の結果と値をリセットする。 */
         sqlite3_reset(statement);
         sqlite3_clear_bindings(statement);
@@ -561,8 +562,9 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
         statement = NULL;
     } else {
         /*
-         * 通常予約なら予約時間の各1時間分をreservation_hoursに登録する。
-         * 登録時にはSQLのトリガーも動き、定員・保育士上限を再確認する。
+         * 通常予約なら予約に含まれる半日枠をreservation_hoursに登録する。
+         * 午前は9、午後は13、終日は9と13の2行を登録する。
+         * SQLトリガーも各枠の定員・保育士上限を再確認する。
          */
         if (prepare_sql(
                 db,
@@ -571,8 +573,9 @@ int hoiku_reserve(sqlite3 *db, sqlite3_int64 child_id, const char *care_date,
                 &statement, error, error_size) != SQLITE_OK) {
             goto failed;
         }
-        for (hour = start_hour; hour < end_hour; ++hour) {
-            /* 同じINSERT文を使い、予約時間の枠を1つずつ保存する。 */
+        for (hour = start_hour; hour < end_hour;
+             hour = (hour == 9 ? 13 : 17)) {
+            /* 予約に含まれる午前・午後の枠を1つずつ保存する。 */
             sqlite3_reset(statement);
             sqlite3_clear_bindings(statement);
             sqlite3_bind_int64(statement, 1, *reservation_id);

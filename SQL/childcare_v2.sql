@@ -112,7 +112,9 @@ CREATE TABLE reservations (
     qr_token        TEXT UNIQUE,            -- 登降園QR
     created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    CHECK (end_hour - start_hour >= 2),     -- 最小2時間・1時間単位
+    CHECK ((start_hour = 9 AND end_hour = 13)   -- 午前枠
+        OR (start_hour = 13 AND end_hour = 17)  -- 午後枠
+        OR (start_hour = 9 AND end_hour = 17)), -- 終日（午前＋午後）
     FOREIGN KEY (child_id)      REFERENCES children(child_id),
     FOREIGN KEY (care_date)     REFERENCES operating_days(care_date),
     FOREIGN KEY (age_class_id)  REFERENCES age_classes(age_class_id)
@@ -122,11 +124,12 @@ CREATE INDEX idx_resv_child  ON reservations(child_id);
 -- 同じ子が同じ日に重複して有効な予約を持てない（時間帯重複はアプリ/Cエンジンで検査）
 CREATE INDEX idx_resv_child_date ON reservations(child_id, care_date);
 
--- 予約が占有する1時間単位の枠（held / confirmed のときだけ行を持つ）
+-- 予約が占有する半日枠。hour=9は午前、hour=13は午後を表す。
+-- 終日予約は午前・午後の2行を持つ。
 CREATE TABLE reservation_hours (
     reservation_id INTEGER NOT NULL,
     care_date      TEXT NOT NULL,
-    hour           INTEGER NOT NULL CHECK (hour BETWEEN 9 AND 16),
+    hour           INTEGER NOT NULL CHECK (hour IN (9, 13)),
     PRIMARY KEY (reservation_id, hour),
     FOREIGN KEY (reservation_id) REFERENCES reservations(reservation_id) ON DELETE CASCADE,
     FOREIGN KEY (care_date)      REFERENCES operating_days(care_date)
@@ -268,7 +271,7 @@ CREATE INDEX idx_payments_guardian ON payments(guardian_id);
 ---------------------------------------------------------------
 -- 9. ビュー
 ---------------------------------------------------------------
--- 1時間ごとの人数・保育士コスト・残り枠
+-- 午前・午後それぞれの人数・保育士コスト・残り枠
 CREATE VIEW v_hourly_load AS
 SELECT od.care_date,
        hrs.hour,
@@ -283,8 +286,7 @@ SELECT od.care_date,
          ELSE 'ok'
        END AS load_status
 FROM operating_days od
-CROSS JOIN (SELECT 9 AS hour UNION SELECT 10 UNION SELECT 11 UNION SELECT 12
-            UNION SELECT 13 UNION SELECT 14 UNION SELECT 15 UNION SELECT 16) hrs
+CROSS JOIN (SELECT 9 AS hour UNION SELECT 13) hrs
 LEFT JOIN reservation_hours h
        ON h.care_date = od.care_date AND h.hour = hrs.hour
 LEFT JOIN reservations r
@@ -324,15 +326,15 @@ VALUES ('山田 花子', 'ヤマダ ハナコ', '090-0000-0000', 'hanako@example
 INSERT INTO children (guardian_id, name, name_kana, birth_date, karte_status)
 VALUES (1, '山田 太郎', 'ヤマダ タロウ', '2026-02-01', 'approved');
 
--- 9:00-12:00 の予約（0歳児：2時間超=3時間 × 1200円）
+-- 午前枠9:00-13:00の予約（0歳児：4時間 × 1200円）
 INSERT INTO reservations (child_id, care_date, start_hour, end_hour, age_class_id,
                           staff_cost, fee_yen, status, qr_token)
-VALUES (1, '2026-11-10', 9, 12, 1, 0.33, 3600, 'confirmed', 'qr-sample-0001');
+VALUES (1, '2026-11-10', 9, 13, 1, 0.33, 4800, 'confirmed', 'qr-sample-0001');
 INSERT INTO reservation_hours (reservation_id, care_date, hour)
-VALUES (1,'2026-11-10',9),(1,'2026-11-10',10),(1,'2026-11-10',11);
+VALUES (1,'2026-11-10',9);
 
 -- ===== クエリ例 =====
--- 空き状況:        SELECT * FROM v_hourly_load WHERE care_date = '2026-11-10';
+-- 午前・午後の空き状況: SELECT * FROM v_hourly_load WHERE care_date = '2026-11-10';
 -- 年齢区分の判定:  SELECT * FROM age_classes
 --                  WHERE (SELECT (strftime('%Y','2026-11-10')-strftime('%Y',birth_date))*12
 --                                + strftime('%m','2026-11-10')-strftime('%m',birth_date)

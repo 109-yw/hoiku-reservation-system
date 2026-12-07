@@ -72,6 +72,76 @@ class ApiError(Exception):
         self.status = status
 
 
+def _reservation_slots(start_hour: int, end_hour: int) -> tuple[int, ...]:
+    """Return the morning/afternoon slot start hours occupied by a reservation."""
+    return tuple(
+        slot_start
+        for slot_start, slot_end in ((9, 13), (13, 17))
+        if start_hour < slot_end and end_hour > slot_start
+    )
+
+
+def _ensure_period_availability_view(connection: sqlite3.Connection) -> None:
+    """Upgrade the legacy hourly view without rebuilding or replacing the database."""
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_hourly_load'"
+    ).fetchone()
+    existing_sql = " ".join((row[0] or "").lower().split()) if row else ""
+    has_two_period_slots = (
+        "cross join (select 9 as hour union select 13) hrs" in existing_sql
+        or (
+            "select 9 as hour union all select 13 as hour" in existing_sql
+            and "cross join" in existing_sql
+        )
+    )
+    if has_two_period_slots:
+        return
+
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute("DROP VIEW IF EXISTS v_hourly_load")
+        connection.execute(
+            """
+            CREATE VIEW v_hourly_load AS
+            SELECT od.care_date,
+                   slots.hour,
+                   COUNT(r.reservation_id) AS children_count,
+                   COALESCE(SUM(r.staff_cost), 0) AS staff_used,
+                   CAST((SELECT value FROM settings WHERE key = 'max_children')
+                        AS INTEGER) - COUNT(r.reservation_id) AS children_remaining,
+                   CASE
+                     WHEN COUNT(r.reservation_id) >=
+                          CAST((SELECT value FROM settings
+                                WHERE key = 'max_children') AS INTEGER)
+                       THEN 'full'
+                     WHEN COUNT(r.reservation_id) <
+                          CAST((SELECT value FROM settings
+                                WHERE key = 'min_children') AS INTEGER)
+                       THEN 'under'
+                     ELSE 'ok'
+                   END AS load_status
+            FROM operating_days od
+            CROSS JOIN (
+                SELECT 9 AS hour
+                UNION ALL
+                SELECT 13 AS hour
+            ) slots
+            LEFT JOIN reservation_hours h
+                   ON h.care_date = od.care_date AND h.hour = slots.hour
+            LEFT JOIN reservations r
+                   ON r.reservation_id = h.reservation_id
+                  AND (r.status = 'confirmed'
+                       OR (r.status = 'held'
+                           AND r.hold_expires_at > datetime('now', 'localtime')))
+            GROUP BY od.care_date, slots.hour
+            """
+        )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+
+
 def initialize_database(database_path: str | Path) -> None:
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +154,7 @@ def initialize_database(database_path: str | Path) -> None:
         with closing(sqlite3.connect(path)) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version == CSV_DATASET_VERSION:
+                _ensure_period_availability_view(connection)
                 return
             existing_tables = {
                 row[0]
@@ -524,7 +595,6 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         connection.execute("BEGIN IMMEDIATE")
         try:
             notification_ids = _expire_waitlist_offers(connection)
-            _complete_past_reservations(connection)
             connection.commit()
         except Exception:
             connection.rollback()
@@ -1107,19 +1177,13 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 """,
                 (care_date, start_hour, end_hour, age_class["staff_cost"]),
             ).fetchone()
-            offer_pending = _has_pending_waitlist_dispatch(
-                connection, care_date, start_hour, end_hour
-            )
-            if not waitlist_confirmed and (
-                offer_pending or not _reservation_fits(connection, capacity_check)
+            if not waitlist_confirmed and not _reservation_fits(
+                connection, capacity_check
             ):
                 connection.commit()
                 return (
                     jsonify(
                         status="waitlist_confirmation_required",
-                        waitlist_reason=(
-                            "offer_pending" if offer_pending else "capacity"
-                        ),
                         course=course,
                         start_hour=start_hour,
                         end_hour=end_hour,
@@ -1180,77 +1244,6 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return error_response("予約結果をデータベースから取得できません。", 500)
 
             waitlisted = status == "waitlisted"
-            offer_pending_confirmation_required = False
-            if status == "held":
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    if _has_pending_waitlist_dispatch(
-                        connection, care_date, start_hour, end_hour
-                    ):
-                        if waitlist_confirmed:
-                            cursor = connection.execute(
-                                """
-                                UPDATE reservations
-                                SET status = 'waitlisted', hold_expires_at = NULL,
-                                    updated_at = datetime('now', 'localtime')
-                                WHERE reservation_id = ? AND status = 'held'
-                                """,
-                                (reservation_id,),
-                            )
-                            if cursor.rowcount != 1:
-                                raise RuntimeError(
-                                    "Reservation changed while applying waitlist priority"
-                                )
-                            connection.execute(
-                                "DELETE FROM reservation_hours WHERE reservation_id = ?",
-                                (reservation_id,),
-                            )
-                            connection.execute(
-                                """
-                                INSERT INTO reservation_attempts (
-                                    reservation_id, attempted_at_ms
-                                ) VALUES (?, ?)
-                                """,
-                                (reservation_id, time.time_ns() // 1_000_000),
-                            )
-                            connection.execute(
-                                """
-                                INSERT OR IGNORE INTO waitlist_dispatch_participants (
-                                    dispatch_id, reservation_id
-                                )
-                                SELECT dispatch_id, ?
-                                FROM waitlist_dispatches
-                                WHERE status = 'pending'
-                                  AND care_date = ?
-                                  AND start_hour < ?
-                                  AND end_hour > ?
-                                """,
-                                (reservation_id, care_date, end_hour, start_hour),
-                            )
-                            waitlisted = True
-                        else:
-                            cursor = connection.execute(
-                                """
-                                UPDATE reservations
-                                SET status = 'cancelled', hold_expires_at = NULL,
-                                    updated_at = datetime('now', 'localtime')
-                                WHERE reservation_id = ? AND status = 'held'
-                                """,
-                                (reservation_id,),
-                            )
-                            if cursor.rowcount != 1:
-                                raise RuntimeError(
-                                    "Reservation changed while cancelling an unconfirmed hold"
-                                )
-                            connection.execute(
-                                "DELETE FROM reservation_hours WHERE reservation_id = ?",
-                                (reservation_id,),
-                            )
-                            offer_pending_confirmation_required = True
-                    connection.commit()
-                except Exception:
-                    connection.rollback()
-                    raise
         except ApiError as error:
             connection.rollback()
             return error_response(str(error), error.status)
@@ -1260,19 +1253,6 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         except Exception:
             connection.rollback()
             raise
-
-        if offer_pending_confirmation_required:
-            return (
-                jsonify(
-                    status="waitlist_confirmation_required",
-                    waitlist_reason="offer_pending",
-                    course=course,
-                    start_hour=start_hour,
-                    end_hour=end_hour,
-                    fee_yen=fee_yen,
-                ),
-                200,
-            )
 
         if waitlisted:
             if not waitlist_confirmed:
@@ -1292,7 +1272,6 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return (
                     jsonify(
                         status="waitlist_confirmation_required",
-                        waitlist_reason="capacity",
                         course=course,
                         start_hour=start_hour,
                         end_hour=end_hour,
@@ -1538,13 +1517,15 @@ def _reservation_fits(connection: sqlite3.Connection, reservation: sqlite3.Row) 
         raise RuntimeError("Reservation capacity settings are incomplete")
     try:
         max_children = float(settings["max_children"])
-        staff_count = min(float(settings["staff_count"]), 5.0)
+        staff_count = float(settings["staff_count"])
     except ValueError as error:
         raise RuntimeError("Reservation capacity settings must be numeric") from error
     if max_children < 0 or staff_count < 0:
         raise RuntimeError("Reservation capacity settings cannot be negative")
 
-    for hour in range(reservation["start_hour"], reservation["end_hour"]):
+    for hour in _reservation_slots(
+        reservation["start_hour"], reservation["end_hour"]
+    ):
         load = connection.execute(
             """
             SELECT COUNT(*) AS children_count,
@@ -1564,26 +1545,6 @@ def _reservation_fits(connection: sqlite3.Connection, reservation: sqlite3.Row) 
         ):
             return False
     return True
-
-
-def _has_pending_waitlist_dispatch(
-    connection: sqlite3.Connection, care_date: str, start_hour: int, end_hour: int
-) -> bool:
-    return (
-        connection.execute(
-            """
-            SELECT 1
-            FROM waitlist_dispatches
-            WHERE status = 'pending'
-              AND care_date = ?
-              AND start_hour < ?
-              AND end_hour > ?
-            LIMIT 1
-            """,
-            (care_date, end_hour, start_hour),
-        ).fetchone()
-        is not None
-    )
 
 
 def _offer_response_interval_minutes(connection: sqlite3.Connection) -> int:
@@ -1800,7 +1761,9 @@ def _advance_waitlist_dispatch(
                 """,
                 (
                     (candidate["reservation_id"], candidate["care_date"], hour)
-                    for hour in range(candidate["start_hour"], candidate["end_hour"])
+                    for hour in _reservation_slots(
+                        candidate["start_hour"], candidate["end_hour"]
+                    )
                 ),
             )
         except sqlite3.IntegrityError:
@@ -2006,27 +1969,6 @@ def _expire_waitlist_offers(connection: sqlite3.Connection) -> list[int]:
     return notifications
 
 
-def _complete_past_reservations(
-    connection: sqlite3.Connection, today: str | None = None
-) -> None:
-    if today is None:
-        today = datetime.now().date().isoformat()
-    connection.execute(
-        """
-        UPDATE reservations
-        SET status = CASE status
-                         WHEN 'confirmed' THEN 'completed'
-                         ELSE 'expired'
-                     END,
-            hold_expires_at = NULL,
-            updated_at = datetime('now', 'localtime')
-        WHERE care_date < ?
-          AND status IN ('confirmed', 'held', 'waitlisted')
-        """,
-        (today,),
-    )
-
-
 def _send_waitlist_offer_email(
     app: Flask, database_path: str, offer_id: int
 ) -> None:
@@ -2103,7 +2045,6 @@ def _waitlist_expiry_worker(app: Flask) -> None:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 notification_ids = _expire_waitlist_offers(connection)
-                _complete_past_reservations(connection)
                 connection.commit()
             except (sqlite3.Error, RuntimeError):
                 connection.rollback()
