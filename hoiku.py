@@ -4,6 +4,7 @@ import csv
 from email.message import EmailMessage
 import hashlib
 import io
+import logging
 import os
 import secrets
 import sqlite3
