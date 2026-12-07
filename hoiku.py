@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parent
 
 SCHEMA_PATH = ROOT / "SQL" / "childcare_v2.sql"
 CSV_ARCHIVE_PATH = ROOT / "SQL" / "csv_export_all.zip"
+OPERATING_DAYS_CSV_PATH = ROOT / "SQL" / "operating_days.csv"
 CSV_DATASET_VERSION = 1
 CSV_TABLE_IMPORT_ORDER = (
     "settings",
@@ -142,6 +143,62 @@ def _ensure_period_availability_view(connection: sqlite3.Connection) -> None:
         raise
 
 
+def _sync_operating_days(connection: sqlite3.Connection) -> None:
+    """Add or update opening-day rows from the standalone calendar CSV."""
+    if not OPERATING_DAYS_CSV_PATH.is_file():
+        raise FileNotFoundError(
+            f"Operating-days CSV not found: {OPERATING_DAYS_CSV_PATH}"
+        )
+
+    with OPERATING_DAYS_CSV_PATH.open(
+        "r", encoding="utf-8-sig", newline=""
+    ) as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames != ["care_date", "is_open"]:
+            raise ValueError(
+                "operating_days.csv must have care_date,is_open columns"
+            )
+
+        rows = []
+        seen_dates = set()
+        for line_number, row in enumerate(reader, start=2):
+            care_date = row["care_date"]
+            is_open = row["is_open"]
+            if not isinstance(care_date, str) or not isinstance(is_open, str):
+                raise ValueError(
+                    f"Incomplete operating-day row in operating_days.csv at line {line_number}"
+                )
+            try:
+                parsed_date = date.fromisoformat(care_date)
+            except ValueError as error:
+                raise ValueError(
+                    f"Invalid care_date in operating_days.csv at line {line_number}"
+                ) from error
+            if parsed_date.isoformat() != care_date or is_open not in {"0", "1"}:
+                raise ValueError(
+                    f"Invalid operating-day row in operating_days.csv at line {line_number}"
+                )
+            if care_date in seen_dates:
+                raise ValueError(
+                    f"Duplicate care_date in operating_days.csv at line {line_number}"
+                )
+            seen_dates.add(care_date)
+            rows.append((care_date, int(is_open)))
+
+    if not rows:
+        raise ValueError("operating_days.csv contains no calendar rows")
+
+    connection.executemany(
+        """
+        INSERT INTO operating_days (care_date, is_open)
+        VALUES (?, ?)
+        ON CONFLICT(care_date) DO UPDATE SET is_open = excluded.is_open
+        """,
+        rows,
+    )
+    connection.commit()
+
+
 def initialize_database(database_path: str | Path) -> None:
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,12 +206,17 @@ def initialize_database(database_path: str | Path) -> None:
         raise FileNotFoundError(f"SQLite schema not found: {SCHEMA_PATH}")
     if not CSV_ARCHIVE_PATH.is_file():
         raise FileNotFoundError(f"CSV archive not found: {CSV_ARCHIVE_PATH}")
+    if not OPERATING_DAYS_CSV_PATH.is_file():
+        raise FileNotFoundError(
+            f"Operating-days CSV not found: {OPERATING_DAYS_CSV_PATH}"
+        )
 
     if path.is_file():
         with closing(sqlite3.connect(path)) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version == CSV_DATASET_VERSION:
                 _ensure_period_availability_view(connection)
+                _sync_operating_days(connection)
                 return
             existing_tables = {
                 row[0]
@@ -261,6 +323,7 @@ def initialize_database(database_path: str | Path) -> None:
                             f"CSV rows for table {table}"
                         )
 
+            _sync_operating_days(connection)
             violations = connection.execute("PRAGMA foreign_key_check").fetchall()
             if violations:
                 raise RuntimeError(f"CSV data violates foreign keys: {violations[:5]}")

@@ -79,6 +79,9 @@ class ReservationApiTests(unittest.TestCase):
             connection.execute(
                 "UPDATE guardians SET priority_points = 37 WHERE guardian_id = 1"
             )
+            connection.execute(
+                "DELETE FROM operating_days WHERE care_date = '2026-12-01'"
+            )
             connection.commit()
 
         initialize_database(database_path)
@@ -89,6 +92,12 @@ class ReservationApiTests(unittest.TestCase):
                     "SELECT priority_points FROM guardians WHERE guardian_id = 1"
                 ).fetchone()[0],
                 37,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT is_open FROM operating_days WHERE care_date = '2026-12-01'"
+                ).fetchone()[0],
+                1,
             )
             self.assertEqual(
                 [
@@ -139,6 +148,35 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(days["2026-11-10"]["status"], "open")
         self.assertEqual(days["2026-11-10"]["remaining_min"], 15)
 
+    def test_december_open_day_is_bookable_and_closed_day_is_rejected(self) -> None:
+        response = self.client.get(
+            "/api/availability/month?year=2026&month=12"
+        )
+        self.assertEqual(response.status_code, 200)
+        days = {day["care_date"]: day for day in response.json["days"]}
+        self.assertEqual(days["2026-12-01"]["status"], "open")
+        self.assertEqual(days["2026-12-20"]["status"], "closed")
+
+        reservation = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": 1,
+                "care_date": "2026-12-01",
+                "course": "morning",
+            },
+        )
+        self.assertEqual(reservation.status_code, 201)
+
+        closed_day = self.client.post(
+            "/api/holds",
+            json={
+                "child_id": 1,
+                "care_date": "2026-12-20",
+                "course": "morning",
+            },
+        )
+        self.assertEqual(closed_day.status_code, 400)
+
     def test_monthly_availability_rejects_invalid_month(self) -> None:
         response = self.client.get("/api/availability/month?year=2026&month=13")
 
@@ -160,7 +198,7 @@ class ReservationApiTests(unittest.TestCase):
             approved_status_count = connection.execute(
                 "SELECT COUNT(*) FROM children WHERE karte_status = 'approved'"
             ).fetchone()[0]
-        self.assertEqual(initial_counts, (36, 50, 30))
+        self.assertEqual(initial_counts, (36, 50, 51))
         self.assertEqual(csv_only_accounts, 0)
         self.assertEqual(approved_status_count, 50)
 
