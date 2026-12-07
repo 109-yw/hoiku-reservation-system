@@ -261,7 +261,7 @@ input, select {
 
         <!-- 午前・午後の空き状況 -->
         <div class="availability-summary" aria-live="polite">
-            <h3>時間帯ごとの空き状況</h3>
+            <h3>午前・午後の空き状況</h3>
 
             <table class="availability-table">
                 <thead>
@@ -692,8 +692,8 @@ function updateSlotAvailability() {
 
         message.textContent =
             selectedDaySlots.length === 0
-                ? "時間帯ごとの空き状況を確認しています。"
-                : "利用時間を選択すると、時間帯ごとの定員状況を表示します。";
+                ? "午前・午後の空き状況を確認しています。"
+                : "利用時間を選択すると、各枠の定員状況を表示します。";
 
         message.classList.remove("error");
 
@@ -715,9 +715,9 @@ function updateSlotAvailability() {
             slot.hour < endHour
     );
 
-    const fullHours = slots
+    const fullSlots = slots
         .filter(slot => slot.children_remaining <= 0)
-        .map(slot => `${slot.hour}:00`);
+        .map(slot => slot.hour === 9 ? "午前枠" : "午後枠");
 
     const minimumRemaining = Math.min(
         ...slots.map(slot => slot.children_remaining)
@@ -725,8 +725,8 @@ function updateSlotAvailability() {
 
     message.classList.remove("error");
 
-    message.textContent = fullHours.length
-        ? `選択した時間帯には満員の時間（${fullHours.join("、")}）があります。申込時にキャンセル待ちとなる場合があります。`
+    message.textContent = fullSlots.length
+        ? `選択した時間帯には満員の枠（${fullSlots.join("、")}）があります。申込時にキャンセル待ちとなる場合があります。`
         : `選択時間帯の定員上の残りは最低${minimumRemaining}人です。保育士配置を含む最終判定は申込時に行われます。`;
 }
 
