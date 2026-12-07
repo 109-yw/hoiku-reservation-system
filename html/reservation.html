@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -216,6 +217,63 @@ input, select {
     margin: 4px 8px 0 0;
 }
 
+/* キャンセル待ち確認モーダル */
+.modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(0, 0, 0, 0.45);
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    box-sizing: border-box;
+}
+
+.modal-overlay.is-visible {
+    display: flex;
+}
+
+.modal-dialog {
+    width: 100%;
+    max-width: 440px;
+    padding: 24px;
+    box-sizing: border-box;
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+}
+
+.modal-dialog h2 {
+    margin: 0 0 14px;
+    font-size: 20px;
+}
+
+.modal-dialog p {
+    margin: 0;
+    line-height: 1.7;
+    white-space: pre-line;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 24px;
+}
+
+.modal-actions button {
+    min-width: 100px;
+}
+
+.modal-actions .secondary {
+    background: #777;
+}
+
+.modal-actions .secondary:hover {
+    background: #555;
+}
+
 .back {
     display: block;
     text-align: center;
@@ -245,13 +303,14 @@ input, select {
     <p id="calendarMessage" class="message" aria-live="polite"></p>
     <div class="calendar" id="calendar"></div>
 
-        <div class="legend">
-            <span class="open">○ 空きあり</span>　
-            <span class="few">△ 残りわずか</span>　
-            <span class="full">× 満員</span>　
-            <span class="closed">休 休み</span>
-        </div>
-        <p>△は日全体の目安です。×の日も選択でき、空きがない場合はキャンセル待ちを申し込むか確認します。</p>
+    <div class="legend">
+        <span class="open">○ 空きあり</span>　
+        <span class="few">△ 残りわずか</span>　
+        <span class="full">× 満員</span>　
+        <span class="closed">休 休み</span>
+    </div>
+
+    <p>△は日全体の目安です。×の日も選択でき、空きがない場合はキャンセル待ちを申し込むか確認します。</p>
 
     <p>△は日全体の目安です。時間帯によっては満員の場合があります。</p>
 
@@ -323,6 +382,36 @@ input, select {
         トップページに戻る
     </a>
 
+</div>
+
+<!-- キャンセル待ち確認画面 -->
+<div id="waitlistModal" class="modal-overlay"
+     role="presentation" aria-hidden="true">
+
+    <div class="modal-dialog" role="dialog"
+         aria-modal="true"
+         aria-labelledby="waitlistModalTitle"
+         aria-describedby="waitlistModalMessage">
+
+        <h2 id="waitlistModalTitle">キャンセル待ちの申し込み</h2>
+
+        <p id="waitlistModalMessage"></p>
+
+        <div class="modal-actions">
+
+            <button type="button"
+                    class="secondary"
+                    id="waitlistCancelButton">
+                申し込まない
+            </button>
+
+            <button type="button"
+                    id="waitlistAcceptButton">
+                申し込む
+            </button>
+
+        </div>
+    </div>
 </div>
 
 <script>
@@ -514,10 +603,11 @@ function selectDate(dateKey, button) {
     selectedDate = dateKey;
 
     document.getElementById("reservationForm").reset();
+
     // 別の日付を選択したらボタンを再表示する
-document.querySelector(
-    "#reservationForm button[type='submit']"
-).style.display = "";
+    document.querySelector(
+        "#reservationForm button[type='submit']"
+    ).style.display = "";
 
     document.getElementById("reservationMessage").textContent = "";
 
@@ -796,6 +886,53 @@ document.getElementById("time").addEventListener(
     updateSlotAvailability
 );
 
+// 画面内の確認画面を表示し、選択結果をtrue/falseで返す
+function showWaitlistConfirmation(message) {
+
+    return new Promise(resolve => {
+
+        const modal = document.getElementById("waitlistModal");
+
+        const messageElement =
+            document.getElementById("waitlistModalMessage");
+
+        const acceptButton =
+            document.getElementById("waitlistAcceptButton");
+
+        const cancelButton =
+            document.getElementById("waitlistCancelButton");
+
+        messageElement.textContent = message;
+
+        modal.classList.add("is-visible");
+        modal.setAttribute("aria-hidden", "false");
+
+        function finish(accepted) {
+
+            modal.classList.remove("is-visible");
+            modal.setAttribute("aria-hidden", "true");
+
+            acceptButton.removeEventListener("click", accept);
+            cancelButton.removeEventListener("click", decline);
+
+            resolve(accepted);
+        }
+
+        function accept() {
+            finish(true);
+        }
+
+        function decline() {
+            finish(false);
+        }
+
+        acceptButton.addEventListener("click", accept);
+        cancelButton.addEventListener("click", decline);
+
+        acceptButton.focus();
+    });
+}
+
 // 予約確定
 document.getElementById("reservationForm").onsubmit =
 async function(e) {
@@ -856,79 +993,78 @@ async function(e) {
 
             try {
 
+                const requestBody = {
+                    child_id: Number(checkbox.value),
+                    care_date: selectedDate,
+                    course: document.getElementById("time").value
+                };
 
-const requestBody = {
-    child_id: Number(checkbox.value),
-    care_date: selectedDate,
-    course: document.getElementById("time").value
-};
+                let response = await fetch("/api/holds", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify(requestBody)
+                });
 
-let response = await fetch("/api/holds", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(requestBody)
-});
+                let result = await response.json();
 
-let result = await response.json();
+                // キャンセル待ちが必要な場合
+                if (result.status === "waitlist_confirmation_required") {
 
-// キャンセル待ちが必要な場合
-if (result.status === "waitlist_confirmation_required") {
+                    const confirmationMessage =
+                        result.waitlist_reason === "offer_pending"
+                            ? "キャンセル待ちオファーの回答待ちです。\n" +
+                              "回答が終わるまでは、空きがあっても新しい申し込みはキャンセル待ちとして受け付けます。\n" +
+                              "キャンセル待ち予約をする場合は「申し込む」を押してください。"
+                            : "通常の予約枠が満員です。\n" +
+                              "キャンセル待ち予約をする場合は「申し込む」を押してください。";
 
-    const confirmationMessage = result.waitlist_reason === "offer_pending"
-        ? "キャンセル待ちオファーの回答待ちです。\n" +
-          "回答が終わるまでは、空きがあっても新しい申し込みはキャンセル待ちとして受け付けます。\n" +
-          "キャンセル待ち予約をする場合は「OK」を押してください。"
-        : "通常の予約枠が満員です。\n" +
-          "キャンセル待ち予約をする場合は「OK」を押してください。";
-    const accepted = window.confirm(
-        confirmationMessage
-    );
+                    const accepted = await showWaitlistConfirmation(
+                        confirmationMessage
+                    );
 
-    if (!accepted) {
-        reservationResults.push({
-            childName,
-            status: "not_registered",
-            error: null
-        });
-        continue;
-    }
+                    if (!accepted) {
 
-    // キャンセル待ちを希望した場合
-    response = await fetch("/api/holds", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-            ...requestBody,
-            waitlist_confirmed: true
-        })
-    });
+                        reservationResults.push({
+                            childName,
+                            status: "not_registered",
+                            error: null
+                        });
 
-    result = await response.json();
-}
+                        continue;
+                    }
 
-if (!response.ok) {
-    throw new Error(
-        result.error || "予約を作成できませんでした。"
-    );
-}
+                    // キャンセル待ちを希望した場合
+                    response = await fetch("/api/holds", {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({
+                            ...requestBody,
+                            waitlist_confirmed: true
+                        })
+                    });
 
-reservationResults.push({
-    childName,
-    reservationId: result.reservation_id,
-    status: result.status,
-    feeYen: result.fee_yen,
-    error: null
-});
+                    result = await response.json();
+                }
 
+                if (!response.ok) {
+                    throw new Error(
+                        result.error || "予約を作成できませんでした。"
+                    );
+                }
+
+                reservationResults.push({
+                    childName,
+                    reservationId: result.reservation_id,
+                    status: result.status,
+                    feeYen: result.fee_yen,
+                    error: null
+                });
 
             } catch (error) {
 
                 reservationResults.push({
-
                     childName,
-
                     status: "error",
-
                     error:
                         error.message ||
                         "予約を作成できませんでした。"
@@ -997,13 +1133,14 @@ function renderReservationResults() {
             item.status === "waitlisted"
                 ? "キャンセル待ち登録済み" :
             item.status === "confirmed"
-                 ? "予約確定済み" :
+                ? "予約確定済み" :
             item.status === "cancelled"
                 ? "キャンセル済み" :
             item.status === "not_registered"
-               ? "キャンセル待ち未登録" :
+                ? "キャンセル待ち未登録" :
             `エラー（${item.error}）`
         }`;
+
         card.appendChild(details);
 
         if (item.status === "held") {
@@ -1082,12 +1219,13 @@ async function updateReservation(index, action) {
                 ? "confirmed"
                 : "cancelled";
 
-                // 予約確定後に大きな予約確定ボタンを非表示にする
-if (action === "confirm") {
-    document.querySelector(
-        "#reservationForm button[type='submit']"
-    ).style.display = "none";
-}
+        // 予約確定後に大きな予約確定ボタンを非表示にする
+        if (action === "confirm") {
+            document.querySelector(
+                "#reservationForm button[type='submit']"
+            ).style.display = "none";
+        }
+
         renderReservationResults();
 
         document.getElementById(
