@@ -318,7 +318,6 @@ input, select {
 
         <h2 id="selectedDate"></h2>
 
-        <!-- 午前・午後の空き状況 -->
         <div class="availability-summary" aria-live="polite">
             <h3>午前・午後の空き状況</h3>
 
@@ -673,10 +672,7 @@ async function loadDateAvailability(dateKey) {
 
         selectedDaySlots = result.slots;
 
-        // 午前・午後の両方を表示
         updatePeriodAvailability();
-
-        // 選択した利用時間の詳しい状況を表示
         updateSlotAvailability();
 
     } catch (error) {
@@ -1085,6 +1081,11 @@ async function(e) {
         const errorCount = reservationResults.filter(
             item => item.status === "error"
         ).length;
+
+        // キャンセル待ち登録が完了したら予約確定ボタンを非表示にする
+        if (waitlistedCount > 0) {
+            submitButton.style.display = "none";
+        }
 
         message.textContent =
             `処理結果：仮押さえ ${heldCount}人、キャンセル待ち ${waitlistedCount}人、エラー ${errorCount}人。` +

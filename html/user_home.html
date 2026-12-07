@@ -127,6 +127,12 @@ header {
     transform: translateY(-2px);
 }
 
+.button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+}
+
 .cancel {
     background: #e58b8b;
 }
@@ -151,6 +157,118 @@ header {
     background: #559ac2;
 }
 
+/* 通知 */
+.toast-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 2000;
+    width: min(360px, calc(100% - 40px));
+}
+
+.toast {
+    background: white;
+    padding: 17px 20px;
+    border-radius: 10px;
+    box-shadow: 0 4px 18px #0002;
+    margin-bottom: 10px;
+    border-left: 5px solid #78b5d6;
+    line-height: 1.6;
+    animation: toastIn 0.25s ease;
+}
+
+.toast.success {
+    border-left-color: #78b5d6;
+}
+
+.toast.error {
+    border-left-color: #e58b8b;
+}
+
+.toast.warning {
+    border-left-color: #e6b66c;
+}
+
+@keyframes toastIn {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* モーダル背景 */
+.modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 3000;
+    justify-content: center;
+    align-items: center;
+    padding: 20px;
+}
+
+.modal-overlay.active {
+    display: flex;
+}
+
+/* モーダル本体 */
+.modal {
+    background: white;
+    width: 100%;
+    max-width: 400px;
+    padding: 30px;
+    border-radius: 15px;
+    box-shadow: 0 8px 30px #0003;
+    text-align: center;
+    animation: modalIn 0.2s ease;
+}
+
+@keyframes modalIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.modal h2 {
+    color: #559ac2;
+    margin-top: 0;
+    font-size: 21px;
+}
+
+.modal p {
+    line-height: 1.8;
+    margin: 20px 0 25px;
+    white-space: pre-line;
+}
+
+.modal-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+}
+
+.modal-buttons button {
+    flex: 1;
+}
+
+.modal-cancel {
+    background: #aaa;
+}
+
+.modal-cancel:hover {
+    background: #888;
+}
+
 @media (max-width: 600px) {
     .container {
         margin: 25px auto;
@@ -163,6 +281,10 @@ header {
     .offer-buttons {
         flex-direction: column;
     }
+
+    .modal {
+        padding: 25px 20px;
+    }
 }
 </style>
 </head>
@@ -173,6 +295,17 @@ header {
     <h1>一時保育予約システム</h1>
     <p>利用者マイページ</p>
 </header>
+
+<!-- 通知表示エリア -->
+<div class="toast-container" id="toastContainer" aria-live="polite">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="toast {{ category }}">
+                {{ message }}
+            </div>
+        {% endfor %}
+    {% endwith %}
+</div>
 
 <div class="container">
 
@@ -259,18 +392,14 @@ header {
                             type="button"
                             class="button accept"
                             onclick="respondToOffer({{ offer.offer_id }}, 'accept')">
-
                             予約を承諾
-
                         </button>
 
                         <button
                             type="button"
                             class="button decline"
                             onclick="respondToOffer({{ offer.offer_id }}, 'decline')">
-
                             辞退する
-
                         </button>
 
                     </div>
@@ -314,7 +443,7 @@ header {
 
                         <form action="/cancel"
                               method="POST"
-                              onsubmit="return confirmCancel()">
+                              class="cancel-form">
 
                             <input type="hidden"
                                    name="reservation_id"
@@ -362,11 +491,166 @@ header {
 
 </div>
 
+<!-- 共通確認モーダル -->
+<div class="modal-overlay" id="confirmModal">
+
+    <div class="modal"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="modalTitle"
+         aria-describedby="modalMessage">
+
+        <h2 id="modalTitle">確認</h2>
+
+        <p id="modalMessage"></p>
+
+        <div class="modal-buttons">
+
+            <button type="button"
+                    class="button modal-cancel"
+                    id="modalCancel">
+                戻る
+            </button>
+
+            <button type="button"
+                    class="button"
+                    id="modalConfirm">
+                確認する
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
+
 <script>
 
-function confirmCancel() {
-    return confirm("この予約をキャンセルしますか？");
+// 通知を表示する関数
+function showToast(message, type = "success") {
+
+    const container = document.getElementById("toastContainer");
+
+    const toast = document.createElement("div");
+
+    toast.className = `toast ${type}`;
+
+    toast.textContent = message;
+
+    container.appendChild(toast);
+
+    setTimeout(() => {
+        toast.remove();
+    }, 4000);
 }
+
+
+// 共通モーダル
+function showModal(title, message, confirmText = "確認する") {
+
+    return new Promise((resolve) => {
+
+        const modal = document.getElementById("confirmModal");
+
+        const modalTitle = document.getElementById("modalTitle");
+
+        const modalMessage = document.getElementById("modalMessage");
+
+        const confirmButton = document.getElementById("modalConfirm");
+
+        const cancelButton = document.getElementById("modalCancel");
+
+        modalTitle.textContent = title;
+
+        modalMessage.textContent = message;
+
+        confirmButton.textContent = confirmText;
+
+        modal.classList.add("active");
+
+        confirmButton.focus();
+
+        function cleanup(result) {
+
+            modal.classList.remove("active");
+
+            confirmButton.removeEventListener("click", onConfirm);
+
+            cancelButton.removeEventListener("click", onCancel);
+
+            modal.removeEventListener("click", onBackdrop);
+
+            document.removeEventListener("keydown", onKeydown);
+
+            resolve(result);
+        }
+
+        function onConfirm() {
+            cleanup(true);
+        }
+
+        function onCancel() {
+            cleanup(false);
+        }
+
+        function onBackdrop(event) {
+            if (event.target === modal) {
+                cleanup(false);
+            }
+        }
+
+        function onKeydown(event) {
+
+            if (event.key === "Escape") {
+                cleanup(false);
+            }
+
+            if (event.key === "Enter" && modal.classList.contains("active")) {
+                cleanup(true);
+            }
+        }
+
+        confirmButton.addEventListener("click", onConfirm);
+
+        cancelButton.addEventListener("click", onCancel);
+
+        modal.addEventListener("click", onBackdrop);
+
+        document.addEventListener("keydown", onKeydown);
+
+    });
+
+}
+
+
+// 予約キャンセル
+document.querySelectorAll(".cancel-form").forEach(form => {
+
+    form.addEventListener("submit", async function(event) {
+
+        event.preventDefault();
+
+        const confirmed = await showModal(
+            "予約キャンセルの確認",
+            "この予約をキャンセルしますか？",
+            "キャンセルする"
+        );
+
+        if (confirmed) {
+
+            const button = form.querySelector("button");
+
+            button.disabled = true;
+
+            button.textContent = "処理中...";
+
+            form.submit();
+
+        }
+
+    });
+
+});
 
 
 // キャンセル待ちオファーへの回答
@@ -374,9 +658,21 @@ async function respondToOffer(offerId, response) {
 
     const action = response === "accept" ? "承諾" : "辞退";
 
-    if (!confirm(`キャンセル待ちオファーを${action}しますか？`)) {
+    const confirmed = await showModal(
+        "キャンセル待ちオファー",
+        `キャンセル待ちオファーを${action}しますか？`,
+        action + "する"
+    );
+
+    if (!confirmed) {
         return;
     }
+
+    const buttons = document.querySelectorAll(".offer-buttons button");
+
+    buttons.forEach(button => {
+        button.disabled = true;
+    });
 
     try {
 
@@ -391,37 +687,56 @@ async function respondToOffer(offerId, response) {
 
         if (!result.ok) {
 
-            alert(body.error || "オファーを処理できませんでした。");
+            showToast(
+                body.error || "オファーを処理できませんでした。",
+                "error"
+            );
 
-            window.location.reload();
+            buttons.forEach(button => {
+                button.disabled = false;
+            });
 
             return;
         }
 
         if (response === "accept") {
 
-            alert(
-                "予約が成立しました。\n優先ポイントは0にリセットされました。"
+            showToast(
+                "予約が成立しました。優先ポイントは0にリセットされました。",
+                "success"
             );
 
         } else {
 
-            alert(
-                "オファーを辞退しました。\n次の方へ案内します。"
+            showToast(
+                "オファーを辞退しました。次の方へ案内します。",
+                "success"
             );
 
         }
 
-        window.location.reload();
+        // 処理完了後に最新の予約状況を再取得
+        setTimeout(() => {
+            window.location.reload();
+        }, 1800);
 
     } catch (error) {
 
-        alert("通信エラーが発生しました。もう一度お試しください。");
+        showToast(
+            "通信エラーが発生しました。もう一度お試しください。",
+            "error"
+        );
+
+        buttons.forEach(button => {
+            button.disabled = false;
+        });
 
     }
+
 }
 
 </script>
 
 </body>
 </html>
+
