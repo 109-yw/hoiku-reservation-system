@@ -401,6 +401,61 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(logout.headers["Location"], "/login")
         self.assertEqual(self.client.get("/manager").headers["Location"], "/login")
 
+    def test_manager_can_cancel_reservation(self) -> None:
+        database_path = Path(self.app.config["DATABASE"])
+        with closing(sqlite3.connect(database_path)) as connection:
+            child_id = connection.execute(
+                "SELECT child_id FROM children LIMIT 1"
+            ).fetchone()[0]
+            cursor = connection.execute(
+                """
+                INSERT INTO reservations (
+                    child_id, care_date, start_hour, end_hour,
+                    age_class_id, staff_cost, fee_yen, status
+                ) VALUES (?, '2026-11-11', 9, 13, 1, 0.33, 4800, 'confirmed')
+                """,
+                (child_id,),
+            )
+            reservation_id = cursor.lastrowid
+            connection.execute(
+                """
+                INSERT INTO reservation_hours (reservation_id, care_date, hour)
+                VALUES (?, '2026-11-11', 9)
+                """,
+                (reservation_id,),
+            )
+            connection.commit()
+
+        unauthorized = self.client.post(
+            f"/manager/reservations/{reservation_id}/cancel"
+        )
+        self.assertEqual(unauthorized.headers["Location"], "/login")
+
+        login = self.client.post(
+            "/login",
+            data={"email": "manager", "password": "manager"},
+        )
+        self.assertEqual(login.headers["Location"], "/manager")
+
+        cancelled = self.client.post(
+            f"/manager/reservations/{reservation_id}/cancel"
+        )
+        self.assertEqual(cancelled.status_code, 302)
+        self.assertEqual(cancelled.headers["Location"], "/manager")
+
+        with closing(sqlite3.connect(database_path)) as connection:
+            status = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()[0]
+            hours = connection.execute(
+                "SELECT COUNT(*) FROM reservation_hours "
+                "WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()[0]
+        self.assertEqual(status, "cancelled")
+        self.assertEqual(hours, 0)
+
     def test_login_rejects_invalid_password(self) -> None:
         response = self.client.post(
             "/login",

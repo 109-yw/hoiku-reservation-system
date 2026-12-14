@@ -725,6 +725,49 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             status_filter=status_filter,
         )
 
+    @app.post("/manager/reservations/<int:reservation_id>/cancel")
+    def manager_cancel_reservation(reservation_id: int) -> Response:
+        if not isinstance(session.get("manager_id"), int):
+            return redirect("/login")
+
+        connection = get_database()
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            notification_ids = _expire_waitlist_offers(connection)
+            reservation = connection.execute(
+                """
+                SELECT status
+                FROM reservations
+                WHERE reservation_id = ?
+                """,
+                (reservation_id,),
+            ).fetchone()
+            if reservation is None or reservation["status"] not in {
+                "held",
+                "confirmed",
+                "waitlisted",
+            }:
+                raise ApiError("キャンセル可能な予約が見つかりません。", 404)
+
+            offer_id = _cancel_reservation_and_dispatch(connection, reservation_id)
+            if offer_id is not None:
+                notification_ids.append(offer_id)
+            connection.commit()
+        except ApiError as error:
+            connection.rollback()
+            flash(str(error), "error")
+            return redirect("/manager")
+        except Exception:
+            connection.rollback()
+            raise
+
+        for notification_offer_id in notification_ids:
+            _send_waitlist_offer_email(
+                app, app.config["DATABASE"], notification_offer_id
+            )
+        flash("予約をキャンセルしました。", "success")
+        return redirect("/manager")
+
     @app.post("/register")
     def register() -> Response:
         name = request.form.get("name", "").strip()
