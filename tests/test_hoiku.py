@@ -931,11 +931,16 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(declined.status_code, 200)
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            declined_status = connection.execute(
+                "SELECT status FROM reservations WHERE reservation_id = ?",
+                (waitlist_responses[0][0].json["reservation_id"],),
+            ).fetchone()[0]
             second_offer = connection.execute(
                 "SELECT offer_id, respond_by FROM waitlist_offers WHERE reservation_id = ?",
                 (waitlist_responses[1][0].json["reservation_id"],),
             ).fetchone()
             self.assertEqual(second_offer[1], "2026-11-11 07:30:00")
+        self.assertEqual(declined_status, "cancelled")
 
         with self.client.session_transaction() as browser_session:
             browser_session["guardian_id"] = waitlist_responses[1][1]
