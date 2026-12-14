@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>管理者画面</title>
+    <style>
+        body { margin: 0; font-family: "Yu Gothic", sans-serif; background: #edf3f7; color: #263238; }
+        header { background: #2f6f93; color: white; padding: 20px 32px; display: flex; justify-content: space-between; align-items: center; }
+        header h1 { margin: 0; font-size: 24px; }
+        header a { color: white; text-decoration: none; border: 1px solid white; border-radius: 6px; padding: 8px 12px; }
+        main { max-width: 1180px; margin: 24px auto; padding: 0 16px; }
+        section { background: white; border-radius: 10px; padding: 20px; margin-bottom: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+        h2 { margin-top: 0; }
+        form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-bottom: 16px; }
+        label { display: block; font-weight: bold; margin-bottom: 4px; }
+        input, select { padding: 8px; border: 1px solid #b0bec5; border-radius: 6px; }
+        button { padding: 9px 14px; border: 0; border-radius: 6px; background: #4a90b8; color: white; cursor: pointer; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border-bottom: 1px solid #dfe6ea; padding: 10px; text-align: left; }
+        th { background: #f5f8fa; }
+        .points { font-size: 18px; font-weight: bold; color: #2878a8; }
+        .empty { color: #607d8b; }
+    </style>
+</head>
+<body>
+<header>
+    <h1>管理者画面</h1>
+    <a href="/logout">ログアウト</a>
+</header>
+<main>
+    <section>
+        <h2>優先度ポイント一覧</h2>
+        <table>
+            <thead>
+                <tr><th>保護者ID</th><th>氏名</th><th>メールアドレス</th><th>ポイント</th></tr>
+            </thead>
+            <tbody>
+            {% for guardian in guardians %}
+                <tr>
+                    <td>{{ guardian.guardian_id }}</td>
+                    <td>{{ guardian.name }}</td>
+                    <td>{{ guardian.email }}</td>
+                    <td><span class="points">{{ guardian.priority_points }}</span></td>
+                </tr>
+            {% else %}
+                <tr><td colspan="4" class="empty">保護者がありません。</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <section>
+        <h2>予約状況一覧</h2>
+        <form method="get" action="/manager">
+            <div>
+                <label for="care_date">予約日</label>
+                <input type="date" id="care_date" name="care_date" value="{{ care_date }}">
+            </div>
+            <div>
+                <label for="status">状態</label>
+                <select id="status" name="status">
+                    <option value="">すべて</option>
+                    <option value="held" {% if status_filter == "held" %}selected{% endif %}>仮押さえ中</option>
+                    <option value="confirmed" {% if status_filter == "confirmed" %}selected{% endif %}>予約確定</option>
+                    <option value="waitlisted" {% if status_filter == "waitlisted" %}selected{% endif %}>キャンセル待ち</option>
+                    <option value="cancelled" {% if status_filter == "cancelled" %}selected{% endif %}>キャンセル</option>
+                    <option value="expired" {% if status_filter == "expired" %}selected{% endif %}>期限切れ</option>
+                </select>
+            </div>
+            <button type="submit">絞り込み</button>
+        </form>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>予約ID</th><th>予約日</th><th>時間</th><th>児童</th>
+                    <th>保護者</th><th>ポイント</th><th>状態</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for reservation in reservations %}
+                <tr>
+                    <td>{{ reservation.reservation_id }}</td>
+                    <td>{{ reservation.care_date }}</td>
+                    <td>{{ reservation.start_hour }}:00～{{ reservation.end_hour }}:00</td>
+                    <td>{{ reservation.child_name }}</td>
+                    <td>{{ reservation.guardian_name }}</td>
+                    <td>{{ reservation.priority_points }}</td>
+                    <td>
+                        {% if reservation.status == "held" %}仮押さえ中
+                        {% elif reservation.status == "confirmed" %}予約確定
+                        {% elif reservation.status == "waitlisted" %}キャンセル待ち
+                        {% elif reservation.status == "cancelled" %}キャンセル
+                        {% elif reservation.status == "expired" %}期限切れ
+                        {% else %}{{ reservation.status }}{% endif %}
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="empty">予約がありません。</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+</main>
+</body>
+</html>

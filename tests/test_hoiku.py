@@ -277,6 +277,28 @@ class ReservationApiTests(unittest.TestCase):
         self.assertEqual(logout.headers["Location"], "/login")
         self.assertEqual(self.client.get("/mypage").headers["Location"], "/login")
 
+    def test_manager_login_has_separate_dashboard(self) -> None:
+        guardian_only = self.client.get("/manager")
+        self.assertEqual(guardian_only.headers["Location"], "/login")
+
+        login = self.client.post(
+            "/login",
+            data={"email": "manager", "password": "manager"},
+        )
+        self.assertEqual(login.status_code, 302)
+        self.assertEqual(login.headers["Location"], "/manager")
+
+        dashboard = self.client.get("/manager")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("管理者画面".encode(), dashboard.data)
+        self.assertIn("優先度ポイント一覧".encode(), dashboard.data)
+        self.assertIn("予約状況一覧".encode(), dashboard.data)
+        dashboard.close()
+
+        logout = self.client.get("/logout")
+        self.assertEqual(logout.headers["Location"], "/login")
+        self.assertEqual(self.client.get("/manager").headers["Location"], "/login")
+
     def test_login_rejects_invalid_password(self) -> None:
         response = self.client.post(
             "/login",

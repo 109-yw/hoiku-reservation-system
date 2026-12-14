@@ -445,6 +445,42 @@ def sync_guardian_passwords(database_path: str | Path) -> None:
             raise
 
 
+def ensure_manager_account(database_path: str | Path) -> None:
+    manager_id = os.environ.get("HOIKU_MANAGER_ID", "manager").strip()
+    manager_password = os.environ.get("HOIKU_MANAGER_PASSWORD", "manager").strip()
+    if not manager_id or not manager_password:
+        raise ValueError("HOIKU_MANAGER_ID and HOIKU_MANAGER_PASSWORD must not be empty")
+
+    with closing(sqlite3.connect(database_path, timeout=10)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            existing = connection.execute(
+                "SELECT admin_id FROM admin_users WHERE email = ?",
+                (manager_id,),
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    """
+                    INSERT INTO admin_users (name, email, password_hash)
+                    VALUES (?, ?, ?)
+                    """,
+                    ("管理者", manager_id, generate_password_hash(manager_password)),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE admin_users
+                    SET name = ?, password_hash = ?
+                    WHERE admin_id = ?
+                    """,
+                    ("管理者", generate_password_hash(manager_password), existing[0]),
+                )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+
 def sync_child_karte_statuses(database_path: str | Path) -> None:
     csv_path = ROOT / "SQL" / "children.csv"
     if not csv_path.is_file():
@@ -575,6 +611,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     initialize_database(app.config["DATABASE"])
     initialize_reservation_attempts(app.config["DATABASE"])
     sync_guardian_passwords(app.config["DATABASE"])
+    ensure_manager_account(app.config["DATABASE"])
     sync_child_karte_statuses(app.config["DATABASE"])
 
     @app.get("/")
@@ -587,6 +624,8 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             return redirect("/login")
         if filename == "waiting.html":
             return redirect("/html/reservation.html")
+        if filename == "manager_dashboard.html":
+            return redirect("/manager")
         if filename == "reservation.html" and not isinstance(
             session.get("guardian_id"), int
         ):
@@ -596,6 +635,8 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     @app.route("/login", methods=["GET", "POST"])
     def login() -> Response | str:
         if request.method == "GET":
+            if isinstance(session.get("manager_id"), int):
+                return redirect("/manager")
             if session.get("guardian_id") is not None:
                 return redirect("/html/user_home.html")
             return render_template("login.html")
@@ -603,6 +644,22 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         session.clear()
         email = request.form.get("email", "").strip().casefold()
         password = request.form.get("password", "")
+        manager = get_database().execute(
+            """
+            SELECT admin_id, password_hash
+            FROM admin_users
+            WHERE email = ? OR name = ?
+            """,
+            (email, email),
+        ).fetchone()
+        if manager is not None:
+            manager_hash = manager["password_hash"]
+            if manager_hash.startswith(("scrypt:", "pbkdf2:")) and check_password_hash(
+                manager_hash, password
+            ):
+                session["manager_id"] = manager["admin_id"]
+                return redirect("/manager")
+
         guardian = get_database().execute(
             "SELECT guardian_id, password_hash FROM guardians WHERE email = ?",
             (email,),
@@ -619,6 +676,53 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         session.clear()
         session["guardian_id"] = guardian["guardian_id"]
         return redirect("/html/user_home.html")
+
+    @app.get("/manager")
+    def manager_dashboard() -> Response:
+        if not isinstance(session.get("manager_id"), int):
+            return redirect("/login")
+
+        connection = get_database()
+        care_date = request.args.get("care_date", "").strip()
+        status_filter = request.args.get("status", "").strip()
+
+        reservation_query = """
+            SELECT r.reservation_id, r.care_date, r.start_hour, r.end_hour,
+                   r.status, c.child_id, c.name AS child_name,
+                   g.guardian_id, g.name AS guardian_name, g.priority_points
+            FROM reservations r
+            JOIN children c ON c.child_id = r.child_id
+            JOIN guardians g ON g.guardian_id = c.guardian_id
+            WHERE 1 = 1
+        """
+        parameters: list[Any] = []
+        if care_date:
+            reservation_query += " AND r.care_date = ?"
+            parameters.append(care_date)
+        if status_filter:
+            reservation_query += " AND r.status = ?"
+            parameters.append(status_filter)
+        reservation_query += """
+            ORDER BY r.care_date DESC, r.start_hour, r.reservation_id DESC
+        """
+
+        reservations = connection.execute(
+            reservation_query, parameters
+        ).fetchall()
+        guardians = connection.execute(
+            """
+            SELECT guardian_id, name, email, priority_points
+            FROM guardians
+            ORDER BY priority_points DESC, guardian_id
+            """
+        ).fetchall()
+        return render_template(
+            "manager_dashboard.html",
+            reservations=reservations,
+            guardians=guardians,
+            care_date=care_date,
+            status_filter=status_filter,
+        )
 
     @app.post("/register")
     def register() -> Response:
