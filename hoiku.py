@@ -1196,7 +1196,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             connection.execute(
                 """
                 UPDATE reservations
-                SET status = 'waitlisted', hold_expires_at = NULL,
+                SET status = 'cancelled', hold_expires_at = NULL,
                     updated_at = datetime('now', 'localtime')
                 WHERE reservation_id = ?
                 """,
