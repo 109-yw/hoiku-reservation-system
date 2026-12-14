@@ -1716,6 +1716,8 @@ def _finish_waitlist_dispatch(
     )
     if cursor.rowcount != 1:
         return
+    if status != "filled":
+        return
     unoffered = connection.execute(
         """
         SELECT p.reservation_id
