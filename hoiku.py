@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 
 import csv
 from email.message import EmailMessage
