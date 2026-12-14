@@ -1883,7 +1883,7 @@ def _refresh_pending_offer_deadlines(
             connection.execute(
                 """
                 UPDATE reservations
-                SET status = 'waitlisted', hold_expires_at = NULL,
+                SET status = 'cancelled', hold_expires_at = NULL,
                     updated_at = datetime('now', 'localtime')
                 WHERE reservation_id = ? AND status = 'held'
                 """,
@@ -2218,7 +2218,7 @@ def _expire_waitlist_offers(connection: sqlite3.Connection) -> list[int]:
         connection.execute(
             """
             UPDATE reservations
-            SET status = 'waitlisted', hold_expires_at = NULL,
+            SET status = 'cancelled', hold_expires_at = NULL,
                 updated_at = datetime('now', 'localtime')
             WHERE reservation_id = ? AND status = 'held'
             """,

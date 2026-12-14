@@ -47,7 +47,6 @@ header {
     margin-top: 15px;
 }
 
-/* キャンセル待ちオファー */
 .offer {
     background: #f0f6fa;
     border-left: 5px solid #78b5d6;
@@ -344,7 +343,6 @@ header {
 
     <!-- キャンセル待ちオファー -->
     <div class="card">
-
         <h2>キャンセル待ちオファー</h2>
 
         {% if pending_offers %}
@@ -363,7 +361,6 @@ header {
                     </div>
 
                     <div class="offer-info">
-
                         <p>
                             <strong>予約日：</strong>
                             {{ offer.care_date }}
@@ -379,7 +376,6 @@ header {
                             <strong>お子様：</strong>
                             {{ offer.child_name }}
                         </p>
-
                     </div>
 
                     <div class="offer-deadline">
@@ -403,7 +399,6 @@ header {
                         </button>
 
                     </div>
-
                 </div>
 
             {% endfor %}
@@ -418,7 +413,6 @@ header {
             </p>
 
         {% endif %}
-
     </div>
 
     <!-- 予約状況 -->
@@ -739,4 +733,5 @@ async function respondToOffer(offerId, response) {
 
 </body>
 </html>
+
 
