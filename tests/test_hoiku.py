@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import hoiku
 from hoiku import create_app, initialize_database
 
 
@@ -232,6 +233,107 @@ class ReservationApiTests(unittest.TestCase):
         self.assertIn("高橋 湊".encode(), mypage.data)
         self.assertIn("高橋 碧人".encode(), mypage.data)
         mypage.close()
+
+    def test_waitlist_points_only_when_reservation_is_confirmed(self) -> None:
+        database_path = Path(self.app.config["DATABASE"])
+        with closing(sqlite3.connect(database_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            guardian_id = connection.execute(
+                "SELECT guardian_id FROM children WHERE child_id = 1"
+            ).fetchone()[0]
+            child_id = connection.execute(
+                "SELECT child_id FROM children LIMIT 1"
+            ).fetchone()[0]
+            cursor = connection.execute(
+                """
+                INSERT INTO reservations (
+                    child_id, care_date, start_hour, end_hour,
+                    age_class_id, staff_cost, fee_yen, status
+                ) VALUES (?, '2026-11-11', 9, 13, 1, 0.33, 4800, 'waitlisted')
+                """,
+                (child_id,),
+            )
+            reservation_id = cursor.lastrowid
+            connection.execute(
+                "UPDATE guardians SET priority_points = 0 WHERE guardian_id = ?",
+                (guardian_id,),
+            )
+            connection.execute(
+                "UPDATE reservations SET status = 'waitlisted' "
+                "WHERE reservation_id = ?",
+                (reservation_id,),
+            )
+            connection.execute(
+                """
+                INSERT INTO waitlist_dispatches (
+                    cancelled_reservation_id, care_date, start_hour, end_hour
+                ) VALUES (?, '2026-11-11', 9, 13)
+                """,
+                (reservation_id,),
+            )
+            dispatch_id = connection.execute(
+                "SELECT last_insert_rowid()"
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO waitlist_dispatch_participants (
+                    dispatch_id, reservation_id, offered
+                ) VALUES (?, ?, 0)
+                """,
+                (dispatch_id, reservation_id),
+            )
+            connection.commit()
+
+            hoiku._finish_waitlist_dispatch(connection, dispatch_id, "filled")
+            connection.commit()
+            filled_points = connection.execute(
+                "SELECT priority_points FROM guardians WHERE guardian_id = ?",
+                (guardian_id,),
+            ).fetchone()[0]
+
+            cancelled_cursor = connection.execute(
+                """
+                INSERT INTO reservations (
+                    child_id, care_date, start_hour, end_hour,
+                    age_class_id, staff_cost, fee_yen, status
+                ) VALUES (?, '2026-11-12', 9, 13, 1, 0.33, 4800, 'cancelled')
+                """,
+                (child_id,),
+            )
+            cancelled_reservation_id = cancelled_cursor.lastrowid
+
+            connection.execute(
+                """
+                INSERT INTO waitlist_dispatches (
+                    cancelled_reservation_id, care_date, start_hour, end_hour
+                ) VALUES (?, '2026-11-12', 9, 13)
+                """,
+                (cancelled_reservation_id,),
+            )
+            exhausted_dispatch_id = connection.execute(
+                "SELECT last_insert_rowid()"
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO waitlist_dispatch_participants (
+                    dispatch_id, reservation_id, offered
+                ) VALUES (?, ?, 0)
+                """,
+                (exhausted_dispatch_id, reservation_id),
+            )
+            connection.commit()
+
+            hoiku._finish_waitlist_dispatch(
+                connection, exhausted_dispatch_id, "exhausted"
+            )
+            connection.commit()
+            exhausted_points = connection.execute(
+                "SELECT priority_points FROM guardians WHERE guardian_id = ?",
+                (guardian_id,),
+            ).fetchone()[0]
+
+        self.assertEqual(filled_points, 1)
+        self.assertEqual(exhausted_points, 1)
 
     def test_register_login_and_logout(self) -> None:
         with self.client.session_transaction() as browser_session:
@@ -829,7 +931,7 @@ class ReservationApiTests(unittest.TestCase):
                 "SELECT status FROM waitlist_dispatches WHERE cancelled_reservation_id = ?",
                 (source.json["reservation_id"],),
             ).fetchone()[0]
-        self.assertEqual(unoffered_points, 1)
+        self.assertEqual(unoffered_points, 0)
         self.assertEqual(offered_points, 0)
         self.assertEqual(fourth_offer_count, 0)
         self.assertEqual(dispatch_status, "exhausted")
