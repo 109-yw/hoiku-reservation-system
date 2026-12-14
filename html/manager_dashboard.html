@@ -21,6 +21,11 @@
         .points { font-size: 18px; font-weight: bold; color: #2878a8; }
         .empty { color: #607d8b; }
     </style>
+    <script>
+        function confirmManagerCancellation() {
+            return window.confirm("この予約をキャンセルしますか？");
+        }
+    </script>
 </head>
 <body>
 <header>
@@ -28,6 +33,12 @@
     <a href="/logout">ログアウト</a>
 </header>
 <main>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+        <section role="alert">
+            {{ message }}
+        </section>
+    {% endfor %}
+
     <section>
         <h2>優先度ポイント一覧</h2>
         <table>
@@ -74,7 +85,7 @@
             <thead>
                 <tr>
                     <th>予約ID</th><th>予約日</th><th>時間</th><th>児童</th>
-                    <th>保護者</th><th>ポイント</th><th>状態</th>
+                    <th>保護者</th><th>ポイント</th><th>状態</th><th>操作</th>
                 </tr>
             </thead>
             <tbody>
@@ -94,9 +105,18 @@
                         {% elif reservation.status == "expired" %}期限切れ
                         {% else %}{{ reservation.status }}{% endif %}
                     </td>
+                    <td>
+                        {% if reservation.status in ["held", "confirmed", "waitlisted"] %}
+                        <form method="post"
+                              action="/manager/reservations/{{ reservation.reservation_id }}/cancel"
+                              onsubmit="return confirmManagerCancellation();">
+                            <button type="submit">キャンセル</button>
+                        </form>
+                        {% endif %}
+                    </td>
                 </tr>
             {% else %}
-                <tr><td colspan="7" class="empty">予約がありません。</td></tr>
+                <tr><td colspan="8" class="empty">予約がありません。</td></tr>
             {% endfor %}
             </tbody>
         </table>
