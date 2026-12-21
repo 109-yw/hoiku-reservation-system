@@ -96,4 +96,30 @@ Python APIは、予約・キャンセル待ちの判定にビルド済みの `ho
 python -m unittest discover -s tests
 ```
 
+### 11月1日〜11月28日のテストシナリオ生成
+
+`generate_test_scenario.py` は既存の `childcare.db` を変更せず、別のテスト用データベースとCSVレポートを生成します。
+
+```powershell
+python generate_test_scenario.py
+```
+
+既定では `test_scenario.db` と `test_scenario_reports/` を生成します。乱数の再現性を変えたい場合は `--seed` を指定できます。
+
+```powershell
+python generate_test_scenario.py --seed 20261101
+```
+
+生成内容：
+
+- 対象期間：2026年11月1日〜11月28日
+- 開所日の各日：確定予約15件、キャンセル待ち残5件、キャンセル1件
+- 11月1日時点の全保護者優先ポイント：0
+- 兄弟は同じ日・同じ時間帯で予約する組み合わせを優先
+- 予約者は乱数で選択
+- `child_detail.csv`：児童ごとの予約日・状態
+- `child_summary.csv`：児童ごとの予約回数・キャンセル待ち失敗回数
+- `guardian_summary.csv`：保護者ごとの優先ポイント・キャンセル待ち失敗回数
+- `daily_summary.csv`：開所日ごとの予約・確定・キャンセル待ち・キャンセル件数
+
 決済機能は未実装です。CSRF対策など本番向けの対策も未整備です。インターネットに公開しないでください。
