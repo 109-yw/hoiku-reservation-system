@@ -481,18 +481,21 @@ def ensure_manager_account(database_path: str | Path) -> None:
             raise
 
 
-def sync_child_karte_statuses(database_path: str | Path) -> None:
+def sync_children(database_path: str | Path) -> None:
     csv_path = ROOT / "SQL" / "children.csv"
     if not csv_path.is_file():
         raise FileNotFoundError(f"Required CSV file not found: {csv_path}")
 
-    updates: list[tuple[int, int, str, str | None]] = []
+    updates: list[tuple[int, int, str, str | None, str, str, str | None]] = []
     seen_child_ids: set[int] = set()
     with csv_path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
         required_columns = {
             "child_id",
             "guardian_id",
+            "name",
+            "name_kana",
+            "birth_date",
             "karte_status",
             "karte_reviewed_at",
         }
@@ -513,21 +516,54 @@ def sync_child_karte_statuses(database_path: str | Path) -> None:
             if child_id in seen_child_ids:
                 raise ValueError(f"children.csv contains duplicate child_id: {child_id}")
             seen_child_ids.add(child_id)
+            name = (row["name"] or "").strip()
+            if not name:
+                raise ValueError("children.csv contains an empty child name")
+            birth_date = (row["birth_date"] or "").strip()
+            try:
+                date.fromisoformat(birth_date)
+            except ValueError as error:
+                raise ValueError("children.csv contains an invalid birth_date") from error
             updates.append(
-                (child_id, guardian_id, status, row["karte_reviewed_at"] or None)
+                (
+                    child_id,
+                    guardian_id,
+                    name,
+                    row["name_kana"] or None,
+                    birth_date,
+                    status,
+                    row["karte_reviewed_at"] or None,
+                )
             )
 
     with closing(sqlite3.connect(database_path, timeout=10)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
-            for child_id, guardian_id, status, reviewed_at in updates:
+            for (
+                child_id,
+                guardian_id,
+                name,
+                name_kana,
+                birth_date,
+                status,
+                reviewed_at,
+            ) in updates:
                 cursor = connection.execute(
                     """
                     UPDATE children
-                    SET karte_status = ?, karte_reviewed_at = ?
+                    SET name = ?, name_kana = ?, birth_date = ?,
+                        karte_status = ?, karte_reviewed_at = ?
                     WHERE child_id = ? AND guardian_id = ?
                     """,
-                    (status, reviewed_at, child_id, guardian_id),
+                    (
+                        name,
+                        name_kana,
+                        birth_date,
+                        status,
+                        reviewed_at,
+                        child_id,
+                        guardian_id,
+                    ),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError(
@@ -612,7 +648,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     initialize_reservation_attempts(app.config["DATABASE"])
     sync_guardian_passwords(app.config["DATABASE"])
     ensure_manager_account(app.config["DATABASE"])
-    sync_child_karte_statuses(app.config["DATABASE"])
+    sync_children(app.config["DATABASE"])
 
     @app.get("/")
     def home() -> Response:

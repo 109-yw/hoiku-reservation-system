@@ -199,7 +199,7 @@ class ReservationApiTests(unittest.TestCase):
             approved_status_count = connection.execute(
                 "SELECT COUNT(*) FROM children WHERE karte_status = 'approved'"
             ).fetchone()[0]
-        self.assertEqual(initial_counts, (36, 50, 51))
+        self.assertEqual(initial_counts, (36, 50, 52))
         self.assertEqual(csv_only_accounts, 0)
         self.assertEqual(approved_status_count, 50)
 
