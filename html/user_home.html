@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -423,7 +422,9 @@ header {
 
             {% for reservation in reservations %}
 
-                <div class="reservation">
+                <!-- 予約日を判定するための属性を追加 -->
+                <div class="reservation"
+                     data-reservation-date="{{ reservation.date }}">
 
                     <p>予約日：{{ reservation.date }}</p>
 
@@ -728,6 +729,60 @@ async function respondToOffer(offerId, response) {
     }
 
 }
+
+
+// ======================================
+// 過去の予約をマイページに表示しない処理
+// ======================================
+
+function hidePastReservations() {
+
+    const today = new Date();
+
+    const todayText =
+        today.getFullYear() + "-" +
+        String(today.getMonth() + 1).padStart(2, "0") + "-" +
+        String(today.getDate()).padStart(2, "0");
+
+    document.querySelectorAll(
+        ".reservation[data-reservation-date]"
+    ).forEach(reservation => {
+
+        let dateText = reservation.dataset.reservationDate.trim();
+
+        // YYYY/MM/DD や YYYY年MM月DD日にも対応
+        dateText = dateText
+            .replace(/年|月/g, "-")
+            .replace(/日/g, "")
+            .replace(/\//g, "-");
+
+        const match = dateText.match(
+            /^(\d{4})-(\d{1,2})-(\d{1,2})/
+        );
+
+        // 日付形式が分からない場合は非表示にしない
+        if (!match) {
+            return;
+        }
+
+        const year = match[1];
+        const month = String(match[2]).padStart(2, "0");
+        const day = String(match[3]).padStart(2, "0");
+
+        const reservationDate =
+            `${year}-${month}-${day}`;
+
+        // 今日より前の予約だけ非表示にする
+        if (reservationDate < todayText) {
+            reservation.style.display = "none";
+        }
+
+    });
+
+}
+
+// ページ読み込み時に実行
+hidePastReservations();
 
 </script>
 
