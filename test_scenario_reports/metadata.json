@@ -2,6 +2,7 @@
   "database": "C:\\Users\\Taka7\\OneDrive\\デスクトップ\\大学授業\\2026年度\\後期\\情報システム演習Ⅱ\\新しいフォルダー\\hoiku-reservation-system\\test_scenario.db",
   "report_dir": "C:\\Users\\Taka7\\OneDrive\\デスクトップ\\大学授業\\2026年度\\後期\\情報システム演習Ⅱ\\新しいフォルダー\\hoiku-reservation-system\\test_scenario_reports",
   "seed": 20261101,
+  "mode": "normal",
   "period": {
     "start": "2026-11-01",
     "end": "2026-11-28"

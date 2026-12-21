@@ -133,7 +133,10 @@ def generate_scenario(
     database_path: Path = DEFAULT_DATABASE,
     report_dir: Path = DEFAULT_REPORT_DIR,
     seed: int = 20261101,
+    mode: str = "normal",
 ) -> dict[str, Any]:
+    if mode not in {"normal", "fifo"}:
+        raise ValueError("mode must be 'normal' or 'fifo'")
     database_path = database_path.resolve()
     report_dir = report_dir.resolve()
     database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +194,7 @@ def generate_scenario(
                 "priority_points": 0,
                 "failed_waitlist_count": 0,
                 "accepted_count": 0,
+                "fifo_promoted_count": 0,
                 "confirmed_count": 0,
                 "cancelled_count": 0,
             }
@@ -262,52 +266,67 @@ def generate_scenario(
                 )
                 candidate_reservations.append(reservation_id)
 
-            accepted_id = connection.execute(
-                """
-                SELECT r.reservation_id
-                FROM reservations r
-                JOIN reservation_attempts a ON a.reservation_id = r.reservation_id
-                JOIN children c ON c.child_id = r.child_id
-                JOIN guardians g ON g.guardian_id = c.guardian_id
-                WHERE r.reservation_id IN ({})
-                ORDER BY g.priority_points DESC,
-                         a.attempted_at_ms ASC, r.reservation_id ASC
-                LIMIT 1
-                """.format(",".join("?" for _ in candidate_reservations)),
-                candidate_reservations,
-            ).fetchone()["reservation_id"]
+            if mode == "normal":
+                accepted_id = connection.execute(
+                    """
+                    SELECT r.reservation_id
+                    FROM reservations r
+                    JOIN reservation_attempts a ON a.reservation_id = r.reservation_id
+                    JOIN children c ON c.child_id = r.child_id
+                    JOIN guardians g ON g.guardian_id = c.guardian_id
+                    WHERE r.reservation_id IN ({})
+                    ORDER BY g.priority_points DESC,
+                             a.attempted_at_ms ASC, r.reservation_id ASC
+                    LIMIT 1
+                    """.format(",".join("?" for _ in candidate_reservations)),
+                    candidate_reservations,
+                ).fetchone()["reservation_id"]
+            else:
+                accepted_id = connection.execute(
+                    """
+                    SELECT r.reservation_id
+                    FROM reservations r
+                    JOIN reservation_attempts a ON a.reservation_id = r.reservation_id
+                    WHERE r.reservation_id IN ({})
+                    ORDER BY a.attempted_at_ms ASC, r.reservation_id ASC
+                    LIMIT 1
+                    """.format(",".join("?" for _ in candidate_reservations)),
+                    candidate_reservations,
+                ).fetchone()["reservation_id"]
 
-            cursor = connection.execute(
-                """
-                INSERT INTO waitlist_dispatches (
-                    cancelled_reservation_id, care_date, start_hour, end_hour,
-                    status, created_at, resolved_at
-                ) VALUES (?, ?, 9, 17, 'filled', ?, ?)
-                """,
-                (
-                    source_reservation_id,
-                    care_date,
-                    created_at,
-                    f"{care_date} 08:31:00",
-                ),
-            )
-            dispatch_id = cursor.lastrowid
-
-            connection.executemany(
-                """
-                INSERT INTO waitlist_dispatch_participants (
-                    dispatch_id, reservation_id, offered
-                ) VALUES (?, ?, ?)
-                """,
-                (
+            dispatch_id = None
+            if mode == "normal":
+                cursor = connection.execute(
+                    """
+                    INSERT INTO waitlist_dispatches (
+                        cancelled_reservation_id, care_date, start_hour, end_hour,
+                        status, created_at, resolved_at
+                    ) VALUES (?, ?, 9, 17, 'filled', ?, ?)
+                    """,
                     (
-                        dispatch_id,
-                        reservation_id,
-                        1 if reservation_id == accepted_id else 0,
-                    )
-                    for reservation_id in candidate_reservations
-                ),
-            )
+                        source_reservation_id,
+                        care_date,
+                        created_at,
+                        f"{care_date} 08:31:00",
+                    ),
+                )
+                dispatch_id = cursor.lastrowid
+
+                connection.executemany(
+                    """
+                    INSERT INTO waitlist_dispatch_participants (
+                        dispatch_id, reservation_id, offered
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (
+                        (
+                            dispatch_id,
+                            reservation_id,
+                            1 if reservation_id == accepted_id else 0,
+                        )
+                        for reservation_id in candidate_reservations
+                    ),
+                )
 
             connection.execute(
                 """
@@ -318,21 +337,22 @@ def generate_scenario(
                 (f"{care_date} 08:31:00", accepted_id),
             )
             _insert_full_day_hours(connection, accepted_id, care_date)
-            connection.execute(
-                """
-                INSERT INTO waitlist_offers (
-                    reservation_id, offered_at, respond_by, status,
-                    responded_at, dispatch_id
-                ) VALUES (?, ?, ?, 'accepted', ?, ?)
-                """,
-                (
-                    accepted_id,
-                    f"{care_date} 08:31:00",
-                    f"{care_date} 09:01:00",
-                    f"{care_date} 08:35:00",
-                    dispatch_id,
-                ),
-            )
+            if mode == "normal":
+                connection.execute(
+                    """
+                    INSERT INTO waitlist_offers (
+                        reservation_id, offered_at, respond_by, status,
+                        responded_at, dispatch_id
+                    ) VALUES (?, ?, ?, 'accepted', ?, ?)
+                    """,
+                    (
+                        accepted_id,
+                        f"{care_date} 08:31:00",
+                        f"{care_date} 09:01:00",
+                        f"{care_date} 08:35:00",
+                        dispatch_id,
+                    ),
+                )
 
             accepted_guardian = connection.execute(
                 """
@@ -352,19 +372,32 @@ def generate_scenario(
                         guardian_id, delta, balance_after, reason, reservation_id
                     ) VALUES (?, ?, 0, 'waitlist_promoted', ?)
                     """,
-                    (accepted_guardian["guardian_id"], -balance, accepted_id),
+                    (
+                        accepted_guardian["guardian_id"],
+                        -balance,
+                        accepted_id,
+                    ),
                 )
             connection.execute(
                 "UPDATE guardians SET priority_points = 0 WHERE guardian_id = ?",
                 (accepted_guardian["guardian_id"],),
             )
-            guardian_summary[accepted_guardian["guardian_id"]]["accepted_count"] += 1
+            if mode == "normal":
+                guardian_summary[accepted_guardian["guardian_id"]]["accepted_count"] += 1
+            else:
+                guardian_summary[accepted_guardian["guardian_id"]][
+                    "fifo_promoted_count"
+                ] += 1
 
             for reservation_id in candidate_reservations:
                 if reservation_id == accepted_id:
                     _add_child_detail(
                         child_detail_rows, child_summary, connection,
-                        reservation_id, None, care_date, "confirmed", "accepted"
+                        reservation_id,
+                        None,
+                        care_date,
+                        "confirmed",
+                        "fifo_promoted" if mode == "fifo" else "accepted",
                     )
                     continue
                 guardian = connection.execute(
@@ -390,7 +423,9 @@ def generate_scenario(
                     """,
                     (guardian["guardian_id"], balance_after, reservation_id),
                 )
-                guardian_summary[guardian["guardian_id"]]["failed_waitlist_count"] += 1
+                guardian_summary[guardian["guardian_id"]][
+                    "failed_waitlist_count"
+                ] += 1
                 _add_child_detail(
                     child_detail_rows, child_summary, connection,
                     reservation_id, None, care_date, "waitlisted", "remaining_waitlist"
@@ -405,6 +440,8 @@ def generate_scenario(
                     "initial_waitlist_count": WAITLIST_CANDIDATE_COUNT,
                     "remaining_waitlist_count": REMAINING_WAITLIST_COUNT,
                     "accepted_waitlist_count": 1,
+                    "offer_count": 1 if mode == "normal" else 0,
+                    "mode": mode,
                     "cancelled_count": 1,
                     "full": "yes",
                 }
@@ -441,6 +478,22 @@ def generate_scenario(
                     (guardian_id,),
                 ).fetchone()[0]
             )
+            attempted_count = (
+                guardian_summary[guardian_id]["confirmed_count"]
+                + guardian_summary[guardian_id]["failed_waitlist_count"]
+                + guardian_summary[guardian_id]["cancelled_count"]
+            )
+            guardian_summary[guardian_id]["attempted_count"] = attempted_count
+            guardian_summary[guardian_id]["success_rate"] = (
+                round(
+                    guardian_summary[guardian_id]["confirmed_count"]
+                    / attempted_count
+                    * 100,
+                    1,
+                )
+                if attempted_count > 0
+                else 0.0
+            )
 
         for row in child_detail_rows:
             child_id = row["child_id"]
@@ -465,7 +518,8 @@ def generate_scenario(
         [
             "care_date", "capacity", "reservation_count", "active_confirmed_count",
             "initial_waitlist_count", "remaining_waitlist_count",
-            "accepted_waitlist_count", "cancelled_count", "full",
+            "accepted_waitlist_count", "offer_count", "mode",
+            "cancelled_count", "full",
         ],
         daily_rows,
     )
@@ -494,8 +548,9 @@ def generate_scenario(
         report_dir / "guardian_summary.csv",
         [
             "guardian_id", "name", "priority_points",
-            "failed_waitlist_count", "accepted_count",
-            "confirmed_count", "cancelled_count",
+            "failed_waitlist_count", "accepted_count", "fifo_promoted_count",
+            "confirmed_count", "cancelled_count", "attempted_count",
+            "success_rate",
         ],
         list(guardian_summary.values()),
     )
@@ -503,6 +558,7 @@ def generate_scenario(
         "database": str(database_path),
         "report_dir": str(report_dir),
         "seed": seed,
+        "mode": mode,
         "period": {
             "start": START_DATE.isoformat(),
             "end": END_DATE.isoformat(),
@@ -579,8 +635,11 @@ def main() -> None:
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE)
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
     parser.add_argument("--seed", type=int, default=20261101)
+    parser.add_argument("--mode", choices=("normal", "fifo"), default="normal")
     args = parser.parse_args()
-    metadata = generate_scenario(args.database, args.report_dir, args.seed)
+    metadata = generate_scenario(
+        args.database, args.report_dir, args.seed, args.mode
+    )
     print(json.dumps(metadata, ensure_ascii=False, indent=2))
 
 

@@ -110,6 +110,20 @@ python generate_test_scenario.py
 python generate_test_scenario.py --seed 20261101
 ```
 
+通常の優先ポイント方式と、キャンセル待ちを完全先着順で処理する方式を切り替えられます。
+
+```powershell
+# 優先ポイント方式（既定）
+python generate_test_scenario.py --mode normal
+
+# 完全先着順方式
+python generate_test_scenario.py --mode fifo `
+    --database test_scenario_fifo.db `
+    --report-dir test_scenario_fifo_reports
+```
+
+先着順方式では、キャンセル発生時に優先ポイントを参照せず、申込時刻が最も早いキャンセル待ち予約を直接予約確定します。オファーは発行しませんが、優先ポイントは通常方式と同じように、オファー対象外で残ったキャンセル待ちへ加算します。割り込み予約した人の保有ポイントは0にリセットします。
+
 生成内容：
 
 - 対象期間：2026年11月1日〜11月28日
@@ -117,6 +131,7 @@ python generate_test_scenario.py --seed 20261101
 - 11月1日時点の全保護者優先ポイント：0
 - 兄弟は同じ日・同じ時間帯で予約する組み合わせを優先
 - 予約者は乱数で選択
+- 先着順方式では申込時刻順にキャンセル待ちを割り込み予約
 - `child_detail.csv`：児童ごとの予約日・状態
 - `child_summary.csv`：児童ごとの予約回数・キャンセル待ち失敗回数
 - `guardian_summary.csv`：保護者ごとの優先ポイント・キャンセル待ち失敗回数
