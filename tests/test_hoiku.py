@@ -227,6 +227,16 @@ class ReservationApiTests(unittest.TestCase):
         )
         self.assertEqual(len({row[1] for row in siblings}), 1)
         self.assertEqual({row[2] for row in siblings}, {"guardian03@example.com"})
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            synced_names = dict(
+                connection.execute(
+                    "SELECT child_id, name FROM children WHERE child_id IN (9, 17)"
+                ).fetchall()
+            )
+        self.assertEqual(
+            synced_names,
+            {9: "渡辺 杏", 17: "吉田 大和"},
+        )
         with self.client.session_transaction() as browser_session:
             browser_session["guardian_id"] = siblings[0][3]
         mypage = self.client.get("/mypage")
