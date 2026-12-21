@@ -114,7 +114,6 @@ button:hover {
     color: #b00020;
 }
 
-/* 午前・午後の空き状況 */
 .availability-summary {
     margin: 12px 0 16px;
     padding: 12px;
@@ -178,7 +177,6 @@ input, select {
     box-sizing: border-box;
 }
 
-/* お子様のチェックボックス */
 #childrenList label {
     display: flex;
     align-items: center;
@@ -427,6 +425,7 @@ let selectedDaySlots = [];
 let calendarRequestId = 0;
 let slotAvailabilityRequestId = 0;
 
+
 // カレンダーを表示
 async function renderCalendar() {
 
@@ -449,11 +448,9 @@ async function renderCalendar() {
     const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
 
     weekdays.forEach(w => {
-
         const div = document.createElement("div");
         div.className = "weekday";
         div.textContent = w;
-
         calendar.appendChild(div);
     });
 
@@ -538,15 +535,14 @@ async function renderCalendar() {
             reservationsInProgress
         ) {
             btn.disabled = true;
-
         } else {
-
             btn.onclick = () => selectDate(dateKey, btn);
         }
 
         calendar.appendChild(btn);
     }
 }
+
 
 // 月を切り替える
 function changeMonth(value) {
@@ -590,6 +586,7 @@ function changeMonth(value) {
     renderCalendar();
 }
 
+
 // 日付を選択
 function selectDate(dateKey, button) {
 
@@ -603,7 +600,6 @@ function selectDate(dateKey, button) {
 
     document.getElementById("reservationForm").reset();
 
-    // 別の日付を選択したらボタンを再表示する
     document.querySelector(
         "#reservationForm button[type='submit']"
     ).style.display = "";
@@ -640,6 +636,7 @@ function selectDate(dateKey, button) {
 
     loadDateAvailability(dateKey);
 }
+
 
 // 選択した日の空き状況を取得
 async function loadDateAvailability(dateKey) {
@@ -700,6 +697,7 @@ async function loadDateAvailability(dateKey) {
     }
 }
 
+
 // 午前・午後それぞれの空き状況を○・△・×で表示
 function updatePeriodAvailability() {
 
@@ -746,17 +744,12 @@ function updatePeriodAvailability() {
         let mark;
 
         if (minimumRemaining <= 0) {
-
             status = "full";
             mark = "×";
-
         } else if (minimumRemaining <= 2) {
-
             status = "few";
             mark = "△";
-
         } else {
-
             status = "open";
             mark = "○";
         }
@@ -765,6 +758,7 @@ function updatePeriodAvailability() {
         cell.className = "availability-mark " + status;
     });
 }
+
 
 // 選択した利用時間の詳しい空き状況
 function updateSlotAvailability() {
@@ -815,6 +809,7 @@ function updateSlotAvailability() {
         ? `選択した時間帯には満員の枠（${fullSlots.join("、")}）があります。申込時にキャンセル待ちとなる場合があります。`
         : `選択時間帯の定員上の残りは最低${minimumRemaining}人です。保育士配置を含む最終判定は申込時に行われます。`;
 }
+
 
 // お子様情報を取得
 async function loadChildren() {
@@ -876,13 +871,15 @@ async function loadChildren() {
     }
 }
 
+
 // 利用時間が変更されたら詳細表示を更新
 document.getElementById("time").addEventListener(
     "change",
     updateSlotAvailability
 );
 
-// 画面内の確認画面を表示し、選択結果をtrue/falseで返す
+
+// キャンセル待ち確認画面
 function showWaitlistConfirmation(message) {
 
     return new Promise(resolve => {
@@ -928,6 +925,7 @@ function showWaitlistConfirmation(message) {
         acceptButton.focus();
     });
 }
+
 
 // 予約確定
 document.getElementById("reservationForm").onsubmit =
@@ -1006,19 +1004,22 @@ async function(e) {
                 // キャンセル待ちが必要な場合
                 if (result.status === "waitlist_confirmation_required") {
 
+                    // 対象のお子様の名前を確認画面に表示する
                     const confirmationMessage =
-                        result.waitlist_reason === "offer_pending"
+                        `${childName}さんのキャンセル待ち申し込みです。\n\n` +
+                        (result.waitlist_reason === "offer_pending"
                             ? "キャンセル待ちオファーの回答待ちです。\n" +
-                              "回答が終わるまでは、空きがあっても新しい申し込みはキャンセル待ちとして受け付けます。\n" +
-                              "キャンセル待ち予約をする場合は「申し込む」を押してください。"
-                            : "通常の予約枠が満員です。\n" +
-                              "キャンセル待ち予約をする場合は「申し込む」を押してください。";
+                              "回答が終わるまでは、空きがあっても新しい申し込みはキャンセル待ちとして受け付けます。\n"
+                            : "通常の予約枠が満員です。\n") +
+                        "キャンセル待ち予約をする場合は「申し込む」を押してください。";
 
-                    const accepted = await showWaitlistConfirmation(
-                        confirmationMessage
-                    );
+                    // お子様ごとに確認画面を表示する
+                    const waitlistAccepted =
+                        await showWaitlistConfirmation(
+                            confirmationMessage
+                        );
 
-                    if (!accepted) {
+                    if (!waitlistAccepted) {
 
                         reservationResults.push({
                             childName,
@@ -1048,12 +1049,47 @@ async function(e) {
                     );
                 }
 
+                // 仮押さえが作成されたら自動で予約確定する
+                let finalStatus = result.status;
+                let confirmationError = null;
+
+                if (result.status === "held") {
+
+                    try {
+
+                        const confirmResponse = await fetch(
+                            `/api/holds/${result.reservation_id}/confirm`,
+                            {method: "POST"}
+                        );
+
+                        const confirmResult = await confirmResponse.json();
+
+                        if (!confirmResponse.ok) {
+
+                            confirmationError =
+                                confirmResult.error ||
+                                "予約の自動確定に失敗しました。";
+
+                        } else {
+
+                            finalStatus = "confirmed";
+                        }
+
+                    } catch (error) {
+
+                        confirmationError =
+                            error.message ||
+                            "予約の自動確定に失敗しました。";
+                    }
+                }
+
                 reservationResults.push({
                     childName,
                     reservationId: result.reservation_id,
-                    status: result.status,
+                    status: finalStatus,
                     feeYen: result.fee_yen,
-                    error: null
+                    error: null,
+                    confirmationError
                 });
 
             } catch (error) {
@@ -1070,6 +1106,10 @@ async function(e) {
 
         renderReservationResults();
 
+        const confirmedCount = reservationResults.filter(
+            item => item.status === "confirmed"
+        ).length;
+
         const heldCount = reservationResults.filter(
             item => item.status === "held"
         ).length;
@@ -1082,15 +1122,14 @@ async function(e) {
             item => item.status === "error"
         ).length;
 
-        // キャンセル待ち登録が完了したら予約確定ボタンを非表示にする
-        if (waitlistedCount > 0) {
+        if (confirmedCount > 0 || waitlistedCount > 0) {
             submitButton.style.display = "none";
         }
 
         message.textContent =
-            `処理結果：仮押さえ ${heldCount}人、キャンセル待ち ${waitlistedCount}人、エラー ${errorCount}人。` +
+            `処理結果：予約確定 ${confirmedCount}人、仮押さえ ${heldCount}人、キャンセル待ち ${waitlistedCount}人、エラー ${errorCount}人。` +
             (heldCount > 0
-                ? "仮押さえごとに予約を確定してください。"
+                ? "自動確定できなかった予約は、下のボタンから確定してください。"
                 : "");
 
     } finally {
@@ -1103,6 +1142,7 @@ async function(e) {
     renderCalendar();
 };
 
+
 // 仮押さえ・キャンセル待ちがあるか確認
 function hasPendingReservations() {
 
@@ -1111,6 +1151,7 @@ function hasPendingReservations() {
         item.status === "waitlisted"
     );
 }
+
 
 // 予約結果を表示
 function renderReservationResults() {
@@ -1146,11 +1187,17 @@ function renderReservationResults() {
 
         if (item.status === "held") {
 
+            if (item.confirmationError) {
+                const errorText = document.createElement("p");
+                errorText.textContent = item.confirmationError;
+                errorText.className = "message error";
+                card.appendChild(errorText);
+            }
+
             const confirmButton =
                 document.createElement("button");
 
             confirmButton.type = "button";
-
             confirmButton.textContent = "この予約を確定";
 
             confirmButton.onclick = () =>
@@ -1160,7 +1207,6 @@ function renderReservationResults() {
                 document.createElement("button");
 
             cancelButton.type = "button";
-
             cancelButton.textContent = "仮押さえを取消";
 
             cancelButton.onclick = () =>
@@ -1174,7 +1220,6 @@ function renderReservationResults() {
                 document.createElement("button");
 
             cancelButton.type = "button";
-
             cancelButton.textContent = "キャンセル待ちを取消";
 
             cancelButton.onclick = () =>
@@ -1186,6 +1231,7 @@ function renderReservationResults() {
         container.appendChild(card);
     });
 }
+
 
 // 予約の確定・キャンセル
 async function updateReservation(index, action) {
@@ -1220,7 +1266,8 @@ async function updateReservation(index, action) {
                 ? "confirmed"
                 : "cancelled";
 
-        // 予約確定後に大きな予約確定ボタンを非表示にする
+        item.confirmationError = null;
+
         if (action === "confirm") {
             document.querySelector(
                 "#reservationForm button[type='submit']"
@@ -1251,6 +1298,7 @@ async function updateReservation(index, action) {
         ).classList.add("error");
     }
 }
+
 
 // 初期表示
 loadChildren();
