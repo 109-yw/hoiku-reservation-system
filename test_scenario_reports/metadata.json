@@ -1,0 +1,15 @@
+{
+  "database": "C:\\Users\\Taka7\\OneDrive\\デスクトップ\\大学授業\\2026年度\\後期\\情報システム演習Ⅱ\\新しいフォルダー\\hoiku-reservation-system\\test_scenario.db",
+  "report_dir": "C:\\Users\\Taka7\\OneDrive\\デスクトップ\\大学授業\\2026年度\\後期\\情報システム演習Ⅱ\\新しいフォルダー\\hoiku-reservation-system\\test_scenario_reports",
+  "seed": 20261101,
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-28"
+  },
+  "initial_priority_points": 0,
+  "open_days": 18,
+  "reservation_count_per_day": 15,
+  "active_confirmed_per_day": 15,
+  "remaining_waitlist_per_day": 5,
+  "cancelled_per_day": 1
+}
