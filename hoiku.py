@@ -66,7 +66,6 @@ COURSES = {
     "full_day": (9, 17),
 }
 WAITLIST_OFFER_DEADLINE_HOURS_BEFORE_START = 2
-MAX_WAITLIST_OFFERS_PER_DISPATCH = 3
 
 
 class ApiError(Exception):
@@ -1862,40 +1861,6 @@ def _refresh_pending_offer_deadlines(
         dispatch_id = offer["dispatch_id"]
         if offer["status"] != "pending":
             continue
-        dispatch_offer_count = 0
-        if dispatch_id is not None:
-            dispatch_offer_count = connection.execute(
-                "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id = ?",
-                (dispatch_id,),
-            ).fetchone()[0]
-        if (
-            dispatch_id is not None
-            and dispatch_offer_count > MAX_WAITLIST_OFFERS_PER_DISPATCH
-        ):
-            connection.execute(
-                """
-                UPDATE waitlist_offers
-                SET status = 'expired', responded_at = datetime('now', 'localtime')
-                WHERE offer_id = ? AND status = 'pending'
-                """,
-                (offer["offer_id"],),
-            )
-            connection.execute(
-                """
-                UPDATE reservations
-                SET status = 'cancelled', hold_expires_at = NULL,
-                    updated_at = datetime('now', 'localtime')
-                WHERE reservation_id = ? AND status = 'held'
-                """,
-                (offer["reservation_id"],),
-            )
-            connection.execute(
-                "DELETE FROM reservation_hours WHERE reservation_id = ?",
-                (offer["reservation_id"],),
-            )
-            expired_dispatches.add(dispatch_id)
-            continue
-
         respond_by = _waitlist_offer_deadline(
             offer["care_date"], offer["offered_at"]
         )
@@ -1984,14 +1949,6 @@ def _advance_waitlist_dispatch(
         """,
         (dispatch_id,),
     ).fetchall()
-
-    offer_count = connection.execute(
-        "SELECT COUNT(*) FROM waitlist_offers WHERE dispatch_id = ?",
-        (dispatch_id,),
-    ).fetchone()[0]
-    if offer_count >= MAX_WAITLIST_OFFERS_PER_DISPATCH:
-        _finish_waitlist_dispatch(connection, dispatch_id, "exhausted")
-        return None
 
     for candidate in candidates:
         if not _reservation_fits(connection, candidate):
